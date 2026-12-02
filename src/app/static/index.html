@@ -1532,7 +1532,7 @@
       .account-tools-link[hidden] { display: none; }
       .authenticated-view .nav a.account-tools-link:not([hidden]) { display: inline-block; }
       #your-case-entry[hidden] { display: none; }
-      body.authenticated-view:not([data-demo-page]) .nav a.demo-entry { display: none; }
+      body.authenticated-view:not([data-demo-page]) .nav a.demo-entry { display: inline-flex; }
       .authenticated-view .nav #your-case-entry:not([hidden]),
       body.signed-in-home .nav #your-case-entry:not([hidden]) { display: inline-flex !important; }
       body.signed-in-home #account-entry,
@@ -1746,10 +1746,10 @@
       .pricing-contact { margin: 24px 0 0; }
       .pricing-terms { margin: 10px auto 0; }
       body[data-pricing-page="true"] .theme-status { display: none; }
-      body[data-pricing-page="true"]:not(.authenticated-view):not(.signed-in-home) .nav > :not(.theme-control):not(.pricing-page-nav):not(.auth-entry) { display: none; }
+      body[data-pricing-page="true"]:not(.authenticated-view):not(.signed-in-home) .nav > :not(.theme-control):not(.pricing-page-nav):not(.demo-entry):not(.auth-entry) { display: none; }
       body[data-pricing-page="true"] .nav #pricing-entry { display: inline-flex; }
+      body[data-pricing-page="true"] .nav #demo1-entry { display: inline-flex; }
       body[data-pricing-page="true"]:is(.authenticated-view, .signed-in-home) .topbar { min-height: 84px; }
-      body[data-pricing-page="true"]:is(.authenticated-view, .signed-in-home) .nav > .demo-entry { display: none; }
       body[data-pricing-page="true"]:is(.authenticated-view, .signed-in-home) .nav .auth-entry { display: inline-flex; }
       body[data-pricing-page="true"] main > section:not(#pricing-page) { display: none; }
       body[data-pricing-page="true"] main > #pricing-page { display: block; }
@@ -1868,7 +1868,7 @@
       body[data-public-landing="true"]:not(.authenticated-view) .topbar {
         min-height: 84px;
       }
-      body[data-public-landing="true"]:not(.authenticated-view) .nav > .demo-entry { display: none; }
+      body[data-public-landing="true"]:not(.authenticated-view) .nav > .demo-entry { display: inline-flex; }
       body[data-public-landing="true"]:not(.authenticated-view) .nav .auth-entry { display: inline-flex; }
       body[data-public-landing="true"]:not(.authenticated-view) main > section:not(.hero) { display: none; }
       body[data-public-landing="true"]:not(.authenticated-view) .hero {

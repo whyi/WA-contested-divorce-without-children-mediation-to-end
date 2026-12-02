@@ -660,7 +660,7 @@ test("signed-in account can navigate to and view the pricing page", async ({ pag
     await expect(page.locator("#logout-button")).toBeVisible();
     const homeHeader = await visibleHeader();
     expect(homeHeader.map(({ id }) => id)).toEqual([
-      "theme-select", "pricing-entry", "account-tools-link", "your-case-entry", "logout-button",
+      "theme-select", "pricing-entry", "demo1-entry", "account-tools-link", "your-case-entry", "logout-button",
     ]);
 
     await page.locator("#pricing-entry").click();
@@ -882,8 +882,8 @@ test.describe("shared header control order", () => {
       test(`${authenticated ? "signed-in" : "signed-out"} order at ${path}`, async ({ page }) => {
         const fixture = await installFixtures(page, { authenticated, hasCase: false });
         const expected = authenticated
-          ? ["theme-select", "pricing-entry", "account-tools-link", "your-case-entry", "logout-button"]
-          : ["theme-select", "pricing-entry", "login-entry", "account-entry"];
+          ? ["theme-select", "pricing-entry", "demo1-entry", "account-tools-link", "your-case-entry", "logout-button"]
+          : ["theme-select", "pricing-entry", "demo1-entry", "login-entry", "account-entry"];
         for (const width of [1280, 800, 390, 320]) {
           await page.setViewportSize({ width, height: 900 });
           await page.goto(`${origin}${path}`);
@@ -907,6 +907,31 @@ test.describe("shared header control order", () => {
         fixture.verify();
       });
     }
+  }
+});
+
+test("Try the demo stays beside Pricing on every shared-header page", async ({ page }) => {
+  for (const authenticated of [false, true]) {
+    const fixture = await installFixtures(page, {
+      authenticated,
+      hasCase: false,
+    });
+    for (const path of [
+      "/?view=home",
+      "/pricing",
+      "/demo/start?source=demo1",
+      "/demo/wizard?source=demo1",
+    ]) {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`${origin}${path}`);
+      await expect(page.locator("#pricing-entry")).toBeAttached();
+      await expect(page.locator("#demo1-entry")).toBeVisible();
+      const followsPricing = await page.locator("#pricing-entry").evaluate(element =>
+        element.nextElementSibling?.id === "demo1-entry",
+      );
+      expect(followsPricing).toBe(true);
+    }
+    fixture.verify();
   }
 });
 
