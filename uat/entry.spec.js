@@ -318,6 +318,54 @@ test.describe("Account entry does not flash the homepage", () => {
   }
 });
 
+test("top navigation controls change color on hover without changing the pointer cursor", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.goto(origin);
+
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const theme of ["light", "dark"]) {
+      await page.locator("#theme-select").selectOption(theme);
+
+      const controls = [
+        page.locator("#brand-link"),
+        page.locator("#theme-select"),
+        page.locator("#pricing-entry"),
+        page.locator("#login-entry"),
+        page.locator("#account-entry"),
+      ];
+
+      for (const control of controls) {
+        await expect(control).toBeVisible();
+        const before = await control.evaluate(el => {
+          const target = el.id === "brand-link" ? el.querySelector(".brand-mark") : el;
+          const style = getComputedStyle(target);
+          return {
+            background: style.backgroundColor,
+            color: style.color,
+            border: style.borderColor,
+          };
+        });
+        await control.hover();
+        await page.waitForTimeout(220);
+        await expect(control).toHaveCSS("cursor", "pointer");
+        const after = await control.evaluate(el => {
+          const target = el.id === "brand-link" ? el.querySelector(".brand-mark") : el;
+          const style = getComputedStyle(target);
+          return {
+            background: style.backgroundColor,
+            color: style.color,
+            border: style.borderColor,
+          };
+        });
+        expect(after).not.toEqual(before);
+      }
+    }
+  }
+
+  fixture.verify();
+});
+
 test("public landing contains only supported sections and working local links", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.goto(origin);
