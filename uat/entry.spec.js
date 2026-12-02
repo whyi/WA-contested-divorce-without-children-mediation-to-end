@@ -8585,9 +8585,14 @@ for (const source of ["demo1"]) {
     const fixture = await installFixtures(page);
     await page.goto(`${origin}/demo/start?source=${source}`);
     await expect(page.locator("#wizard-demo")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Information gathering", exact: true })).toBeVisible();
     await expect(page.locator("#demo-case-documents-link")).toHaveCount(0);
     await expect(page.locator("#demo-workspace-header")).toBeHidden();
     await expect(page.locator("#dashboard-header, #dashboard-title, #dashboard-intro")).toHaveCount(0);
+    await page.locator("#wizard-finish").click();
+    await expect(page).toHaveURL(/\/demo\?source=demo1&demo_case_id=/);
+    await expect(page.getByRole("button", { name: "Information gathering", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "1st Attempt, current", exact: true })).toBeVisible();
     fixture.verify();
   });
 

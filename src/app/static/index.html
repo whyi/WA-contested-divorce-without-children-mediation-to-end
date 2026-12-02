@@ -2157,7 +2157,7 @@
             </div>
           <nav class="demo-attempt-progress" id="wizard-case-progress" aria-label="Case progress">
             <ol id="wizard-case-progress-list">
-              <li><button type="button" data-state="current" aria-current="step" disabled><span class="demo-attempt-circle">0</span><span class="demo-attempt-progress-label">Information gathering</span></button></li>
+              <li><button type="button" data-state="current" aria-current="step" aria-label="Information gathering" disabled><span class="demo-attempt-circle" aria-hidden="true">0</span><span class="demo-attempt-progress-label">Information gathering</span></button></li>
             </ol>
           </nav>
           </nav>
@@ -10249,6 +10249,26 @@
           const list = document.getElementById("demo-attempt-progress-list");
           const status = document.getElementById("demo-attempt-progress-status");
           list.replaceChildren();
+          const intakeItem = document.createElement("li");
+          const intakeButton = document.createElement("button");
+          const intakeCircle = document.createElement("span");
+          const intakeLabel = document.createElement("span");
+          intakeButton.type = "button";
+          intakeButton.dataset.state = "past";
+          intakeButton.setAttribute("aria-label", "Information gathering");
+          intakeCircle.className = "demo-attempt-circle";
+          intakeCircle.textContent = "0";
+          intakeCircle.setAttribute("aria-hidden", "true");
+          intakeLabel.className = "demo-attempt-progress-label";
+          intakeLabel.textContent = "Information gathering";
+          intakeButton.append(intakeCircle, intakeLabel);
+          intakeButton.addEventListener("click", () => {
+            window.location.assign(
+              `/demo/wizard?source=${demoSource}&demo_case_id=${encodeURIComponent(demoCurrentCaseId)}`,
+            );
+          });
+          intakeItem.append(intakeButton);
+          list.append(intakeItem);
           const accepted = completion || (demoCaseData?.current_draft?.sent
             && demoCaseData.current_draft.outcome === "accepted");
           const acceptedSelected = completion || (demoFileManagerMode
