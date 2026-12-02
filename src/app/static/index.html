@@ -951,11 +951,13 @@
       body[data-demo-page] .topbar .nav #demo1-entry,
       body[data-demo-page] .topbar .nav #login-entry,
       body[data-demo-page] .topbar .nav #account-entry { display: inline-flex; }
-      html[data-demo-header="true"] .topbar .nav #pricing-entry,
-      html[data-demo-header="true"] .topbar .nav #demo1-entry,
-      html[data-demo-header="true"] .topbar .nav #login-entry,
-      html[data-demo-header="true"] .topbar .nav #account-entry { display: inline-flex !important; }
-      html[data-demo-header="true"] #account-entry[hidden] { visibility: visible; pointer-events: auto; }
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]) .topbar .nav #pricing-entry,
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]) .topbar .nav #demo1-entry,
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]) .topbar .nav #login-entry,
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]) .topbar .nav #account-entry { display: inline-flex !important; }
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]) #account-entry[hidden] { visibility: visible; pointer-events: auto; }
+      html[data-demo-header="true"][data-header-signed-in="true"] #login-entry,
+      html[data-demo-header="true"][data-header-signed-in="true"] #account-entry { display: none !important; visibility: hidden; pointer-events: none; }
       body[data-demo-page="documents"] main > section:not(#documents-demo),
       body[data-demo-page="wizard"] main > section:not(#wizard-demo) { display: none; }
       body[data-demo-page="start"] main > section:not(#account-dashboard) { display: none; }
@@ -1554,6 +1556,8 @@
       body.signed-in-home #account-entry,
       body.authenticated-view #account-entry,
       #account-entry[hidden] { display: none !important; }
+      html[data-header-signed-in="true"] #login-entry,
+      html[data-header-signed-in="true"] #account-entry { display: none !important; visibility: hidden; pointer-events: none; }
       html[data-header-session-pending="true"] #account-entry[hidden] {
         display: inline-flex !important;
         visibility: hidden;
@@ -2499,6 +2503,9 @@
                   <div><dt>Last name</dt><dd id="account-profile-last-name">Loading…</dd></div>
                   <div><dt>Email</dt><dd id="account-profile-email">Loading…</dd></div>
                   <div><dt>Password</dt><dd id="account-profile-password">Not displayed for security</dd></div>
+                  <div><dt>Attempts used</dt><dd id="account-profile-attempts-used">Loading…</dd></div>
+                  <div><dt>Attempt limit</dt><dd id="account-profile-attempt-limit">Loading…</dd></div>
+                  <div><dt>Attempts remaining</dt><dd id="account-profile-attempts-remaining">Loading…</dd></div>
                   <div id="plan-card">
                     <dt>Your plan</dt>
                     <dd>
@@ -9065,12 +9072,19 @@
             if (!response.ok) throw new Error(result.detail || "Account information is unavailable.");
             if (typeof result.email !== "string"
               || !(result.first_name === null || typeof result.first_name === "string")
-              || !(result.last_name === null || typeof result.last_name === "string")) {
+              || !(result.last_name === null || typeof result.last_name === "string")
+              || !["free", "essential", "pro"].includes(result.attempt_plan)
+              || !Number.isInteger(result.attempts_used)
+              || !Number.isInteger(result.attempt_limit)
+              || !Number.isInteger(result.attempts_remaining)) {
               throw new Error("Account information could not be verified.");
             }
             document.getElementById("account-profile-email").textContent = result.email;
             document.getElementById("account-profile-first-name").textContent = result.first_name || "Not provided";
             document.getElementById("account-profile-last-name").textContent = result.last_name || "Not provided";
+            document.getElementById("account-profile-attempts-used").textContent = String(result.attempts_used);
+            document.getElementById("account-profile-attempt-limit").textContent = String(result.attempt_limit);
+            document.getElementById("account-profile-attempts-remaining").textContent = String(result.attempts_remaining);
           } catch (error) {
             accountProfileStatus.textContent = error instanceof Error
               ? error.message
@@ -9096,10 +9110,10 @@
             planPackageData = Array.isArray(packages.packages) ? packages.packages : [];
             planName.textContent = `${{free:"Free", essential:"Essential", pro:"Pro"}[plan]} plan`;
             planSummary.textContent = plan === "pro"
-              ? "Your Pro account allows up to 10 attempts per case. Attempt credits are managed separately."
+              ? "Your Pro account allows up to 10 cumulative account attempts. Attempt credits are managed separately."
               : plan === "essential"
-                ? "Your Essential account allows up to 3 attempts per case. Pro upgrades are handled manually."
-                : "Your Free account allows 1 attempt per case. Plan upgrades are handled manually.";
+                ? "Your Essential account allows up to 3 cumulative account attempts. Pro upgrades are handled manually."
+                : "Your Free account allows 1 cumulative account attempt. Plan upgrades are handled manually.";
             planSummary.hidden = false;
             planAction.textContent = "Buy credits";
             planAction.hidden = false;
@@ -9371,8 +9385,15 @@
         async function deleteClosedCase(item, button) {
           button.disabled = true;
           try {
+            const summary = await settlementApi(`/cases/${encodeURIComponent(item.id)}/permanent-deletion`);
+            if (!Number.isInteger(summary.attempts_used)
+              || !Number.isInteger(summary.attempt_limit)
+              || !Number.isInteger(summary.case_attempts_used)
+              || !Number.isInteger(summary.attempts_remaining_after_deletion)) {
+              throw new Error("Attempt usage could not be verified.");
+            }
             const confirmed = await showAppPhraseConfirmation(
-              `Permanently delete ${item.title}? This is irreversible and removes this case's active application data and known S3 object versions. Export anything you need first. Provider-managed database backup/snapshot purge is not verified by this deployment.`,
+              `You've used ${summary.attempts_used} of ${summary.attempt_limit} account attempts. This case used ${summary.case_attempts_used} attempts. Permanently deleting this case does not refund or reset attempts. You will have ${summary.attempts_remaining_after_deletion} remaining attempts after deletion. Permanently deleting ${item.title} also removes this case's active application data and known S3 object versions. Export anything you need first. Provider-managed database backup/snapshot purge is not verified by this deployment.`,
               "DELETE CASE",
               { title: "Permanently delete this closed case?", confirmLabel: "Delete case" },
             );
@@ -15093,19 +15114,32 @@
 
         function showSignedInNavigation() {
           clearPublicHeaderSignOutHint();
+          document.documentElement.dataset.headerSignedIn = "true";
           delete document.body.dataset.navigationPending;
           accountToolsLink.hidden = false;
+          accountToolsLink.style.display = "inline-block";
           document.getElementById("your-case-entry").hidden = false;
+          document.getElementById("your-case-entry").style.display = "inline-flex";
           logoutButton.hidden = false;
+          logoutButton.style.display = "inline-flex";
           document.getElementById("login-entry").hidden = true;
+          document.getElementById("login-entry").style.display = "none";
+          document.getElementById("account-entry").hidden = true;
+          document.getElementById("account-entry").style.display = "none";
         }
         function showSignedOutNavigation() {
           delete document.body.dataset.navigationPending;
           document.body.classList.remove("signed-in-home");
           accountToolsLink.hidden = true;
+          accountToolsLink.style.display = "";
           document.getElementById("your-case-entry").hidden = true;
+          document.getElementById("your-case-entry").style.display = "";
           logoutButton.hidden = true;
+          logoutButton.style.display = "";
           document.getElementById("login-entry").hidden = false;
+          document.getElementById("login-entry").style.display = "";
+          document.getElementById("account-entry").hidden = false;
+          document.getElementById("account-entry").style.display = "";
         }
 
         async function showDemoSignupForVerifiedSignOut() {
@@ -15126,7 +15160,9 @@
               return;
             }
             if (!response.ok) throw new Error("Could not verify the session for signup navigation.");
-            clearPublicHeaderSignOutHint();
+            showSignedInNavigation();
+            document.documentElement.dataset.headerSignedIn = "true";
+            delete document.body.dataset.demoSignedOut;
             loginEntry.hidden = true;
             accountEntry.hidden = true;
           } catch (error) {
