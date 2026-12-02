@@ -1444,6 +1444,36 @@ test("closed-case Account actions place Delete after View, Reopen, and Export", 
   fixture.verify();
 });
 
+test("Account Your case header opens a closed case without loading the redirect page", async ({ page }) => {
+  const closedCase = {
+    id: caseId, title: "Synthetic closed case", status: "stopped",
+    closed_at: closedAt, closed_reason: "stopped",
+  };
+  const fixture = await installFixtures(page, {
+    authenticated:true,
+    hasCase:false,
+    extraReads:{
+      "/api/v1/closed-cases":{ cases:[closedCase] },
+      [`/cases/${caseId}/workspace`]:{ ...workspace,
+        case:{ ...workspace.case, status:"stopped", closed_at:closedAt, closed_reason:"stopped" },
+        accepted_offer_url:null,
+        attempts:[{ ordinal:3, frozen:true, profile:{ metadata:{} } }] },
+    },
+  });
+  await page.goto(`${origin}/?view=account`);
+  await expect(page.locator("#your-case-entry")).toHaveAttribute("href", "/?view=case");
+  const navigations = [];
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) navigations.push(frame.url());
+  });
+  await page.locator("#your-case-entry").click();
+  const destination = `/case/assets?case_id=${caseId}&attempt=3&view=closed`;
+  await expect(page).toHaveURL(`${origin}${destination}`);
+  expect(navigations).toEqual([`${origin}${destination}`]);
+  expect(fixture.requests).not.toContain("GET /?view=case");
+  fixture.verify();
+});
+
 for (const width of [1280, 320]) {
   for (const ordinal of [1, 3]) {
     test(`Account Active case card opens latest attempt #${ordinal} at ${width}px`, async ({ page }) => {
@@ -1485,6 +1515,34 @@ for (const width of [1280, 320]) {
     });
   }
 }
+
+test("Account Your case header navigates directly without loading a redirect page", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    authenticated:true,
+    mode:"wizard",
+    workspaceStarted:true,
+    extraReads:{
+      [`/cases/${caseId}/workspace`]:{ ...workspace,
+        attempts:[{ ordinal:1, frozen:false, profile:{ metadata:{ asset_overview:workspace.asset_overview } } }],
+        accepted_offer_url:null },
+      [`/cases/${caseId}/asset-mediation/1`]:{ revision:1, sent:false, outcome:null,
+        completed:false, attempts_locked:false, attempt_ordinal:1, attempt_limit:3,
+        notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[] },
+    },
+  });
+  await page.goto(`${origin}/?view=account`);
+  const destination = `/case/assets?case_id=${caseId}&attempt=1`;
+  await expect(page.locator("#your-case-entry")).toHaveAttribute("href", destination);
+  const navigations = [];
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) navigations.push(frame.url());
+  });
+  await page.locator("#your-case-entry").click();
+  await expect(page).toHaveURL(`${origin}${destination}`);
+  expect(navigations).toEqual([`${origin}${destination}`]);
+  expect(fixture.requests).not.toContain("GET /?view=case");
+  fixture.verify();
+});
 
 for (const width of [1280, 320]) {
   for (const kind of ["asset", "selection", "reopened", "reopened-selection"]) {
@@ -3310,7 +3368,14 @@ test("signed-in header offers Account, Your case and the existing logout action"
       await expect(page.locator("#your-case-entry")).toBeVisible();
       await expect(page.locator("#logout-button")).toBeVisible();
       await expect(page.locator("#account-entry"), `${path}: authenticated users do not see Get started`).toBeHidden();
-      await expect(page.locator("#your-case-entry")).toHaveAttribute("href", "/?view=case");
+      if (path === "/?view=account") {
+        await expect(page.locator("#your-case-entry")).toHaveAttribute(
+          "href",
+          `/onboarding/wizard?case_id=${caseId}`,
+        );
+      } else {
+        await expect(page.locator("#your-case-entry")).toHaveAttribute("href", "/?view=case");
+      }
     }
   }
   fixture.verify();
