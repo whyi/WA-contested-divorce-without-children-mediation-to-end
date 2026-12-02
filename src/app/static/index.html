@@ -421,6 +421,11 @@
       }
 
       * { box-sizing: border-box; }
+      @view-transition { navigation: auto; }
+      .topbar { view-transition-name: shared-header; }
+      ::view-transition-group(shared-header) { animation-duration: 120ms; }
+      ::view-transition-old(root),
+      ::view-transition-new(root) { animation-duration: 120ms; }
       html { scroll-behavior: smooth; }
       body { margin: 0; color: var(--ink); background: var(--page-background); }
       a { color: inherit; }

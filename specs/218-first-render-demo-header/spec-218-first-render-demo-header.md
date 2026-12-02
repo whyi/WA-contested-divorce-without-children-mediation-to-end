@@ -12,3 +12,10 @@
   Get started for signed-out users.
 - Repeated demo clicks keep the demo state and URL without reload.
 - Signed-in demo pages replace anonymous controls after verified session data.
+
+## Cross-document transition
+
+- Enable a short cross-document View Transition for public-to-demo navigation.
+- Use the shared top header as a persistent view-transition group.
+- Header controls must not transition independently or disappear during the
+  cross-document navigation frame.

@@ -912,6 +912,8 @@ test.describe("shared header control order", () => {
 
 test("cross-page Try the demo navigation renders the complete header on first paint", async ({ page }) => {
   const fixture = await installFixtures(page);
+  await page.goto(`${origin}/pricing`);
+  await expect(page.locator(".topbar")).toHaveCSS("view-transition-name", "shared-header");
   await page.addInitScript(() => {
     window.__demoHeaderSnapshots = [];
     const capture = () => {
