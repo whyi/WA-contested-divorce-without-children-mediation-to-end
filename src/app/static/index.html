@@ -6736,9 +6736,7 @@
           const caseClosed = Boolean(closedCaseViewMode || workspace.case.closed_at
             || workspace.case.status === "finalized");
           const accepted = Boolean(workspace.accepted_offer_url || completion);
-          const showAccepted = accepted
-            && !isReopenedLockedAttempt(workspace)
-            && (completion || viewingOrdinal === currentOrdinal);
+          const showAccepted = accepted;
           const intakeReadOnly = isCaseIntakeReadOnly(workspace, completion);
           const navigation = intake ? document.getElementById("wizard-case-navigation") : demoCaseNavigation;
           const caseStatus = intake ? document.getElementById("wizard-current-case-status") : demoCurrentCaseStatus;
@@ -10280,7 +10278,7 @@
             item.append(button);
             list.append(item);
           }
-          if (accepted && (completion || settlementDemoViewingOrdinal === settlementDemoAttemptOrdinal)) {
+          if (accepted) {
             appendAcceptedOfferStep(list,
               `/demo/settlement-completion?source=${demoSource}&demo_case_id=${encodeURIComponent(demoCurrentCaseId)}`, acceptedSelected, completion);
           }
