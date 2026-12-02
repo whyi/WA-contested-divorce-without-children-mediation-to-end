@@ -2881,6 +2881,58 @@ test("reopened case accepts only its latest selection completion without redirec
   fixture.verify();
 });
 
+test("accepted offer hides Offer Accepted when reviewing a prior attempt", async ({ page }) => {
+  const completionUrl = `/settlement-completion?case_id=${caseId}&asset_attempt=2`;
+  const fixture = await installFixtures(page, {
+    authenticated: true,
+    extraReads: {
+      [`/cases/${caseId}/workspace`]: {
+        ...workspace,
+        accepted_offer_url: completionUrl,
+        attempts: [1, 2].map(ordinal => ({
+          ordinal,
+          frozen: true,
+          profile: { metadata: { asset_overview: workspace.asset_overview } },
+        })),
+      },
+      [`/cases/${caseId}/asset-mediation/1`]: {
+        revision: 1,
+        attempt_ordinal: 1,
+        attempt_limit: 3,
+        sent: true,
+        outcome: "accepted",
+        notes: "",
+        document_ids: [],
+        sent_filenames: [],
+        downloaded_formats: [],
+      },
+      [`/cases/${caseId}/asset-mediation/2`]: {
+        revision: 1,
+        attempt_ordinal: 2,
+        attempt_limit: 3,
+        sent: true,
+        outcome: "accepted",
+        notes: "",
+        document_ids: [],
+        sent_filenames: [],
+        downloaded_formats: [],
+      },
+    },
+  });
+
+  await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=2`);
+  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "1st Attempt, read-only", exact: true }).click();
+  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
+  await expect(page.getByRole("button", { name: "1st Attempt, read-only", exact: true })).toHaveAttribute("aria-current", "step");
+  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
+  await expect(page.locator("#demo-attempt-progress-status")).toHaveText("Viewing 1st Attempt read-only.");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
+  expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
+  fixture.verify();
+});
+
 test("open accepted attempt keeps Next enabled and the original guidance", async ({ page }) => {
   const fixture = await installFixtures(page, {
     authenticated: true,
