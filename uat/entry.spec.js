@@ -2958,14 +2958,29 @@ test("reopened case accepts only its latest selection completion without redirec
   fixture.verify();
 });
 
-test("accepted offer hides Offer Accepted when reviewing a prior attempt", async ({ page }) => {
+test("closed case preserves Offer Accepted when reviewing a prior attempt", async ({ page }) => {
   const completionUrl = `/settlement-completion?case_id=${caseId}&asset_attempt=2`;
   const fixture = await installFixtures(page, {
     authenticated: true,
     extraReads: {
+      "/api/v1/closed-cases": {
+        cases: [{
+          id: caseId,
+          title: "Synthetic closed case",
+          status: "finalized",
+          closed_at: "2026-12-01T12:00:00Z",
+          closed_reason: "accepted",
+        }],
+      },
       [`/cases/${caseId}/workspace`]: {
         ...workspace,
         accepted_offer_url: completionUrl,
+        case: {
+          ...workspace.case,
+          closed_at: "2026-12-01T12:00:00Z",
+          closed_reason: "accepted",
+          status: "finalized",
+        },
         attempts: [1, 2].map(ordinal => ({
           ordinal,
           frozen: true,
@@ -3000,12 +3015,18 @@ test("accepted offer hides Offer Accepted when reviewing a prior attempt", async
   await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=2`);
   await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "1st Attempt, read-only", exact: true }).click();
-  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
+  await expect(page).toHaveURL(url => {
+    const parsed = new URL(url);
+    return parsed.pathname === "/case/assets"
+      && parsed.searchParams.get("case_id") === caseId
+      && parsed.searchParams.get("attempt") === "1"
+      && parsed.searchParams.get("view") === "closed";
+  });
   await expect(page.getByRole("button", { name: "1st Attempt, read-only", exact: true })).toHaveAttribute("aria-current", "step");
-  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
-  await expect(page.locator("#demo-attempt-progress-status")).toHaveText("Viewing 1st Attempt read-only.");
+  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+  await expect(page.locator("#demo-attempt-progress-status")).toHaveText("All attempts are read-only. This case is closed.");
   await page.reload();
-  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
   expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
   fixture.verify();
 });
