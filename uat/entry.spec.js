@@ -980,10 +980,12 @@ test("repeated Try the demo click does not reload the current demo page", async 
 test("repeated signed-out Try the demo navigation keeps Get started visible", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.goto(origin);
+  await expect(page.locator("#login-entry")).toBeVisible();
   await expect(page.locator("#account-entry")).toBeVisible();
 
   await page.locator("#demo1-entry").click();
   await page.waitForURL(url => /^\/demo\/(start|wizard)/.test(new URL(url).pathname));
+  await expect(page.locator("#login-entry")).toBeVisible();
   await expect(page.locator("#account-entry")).toBeVisible();
   expect(await page.evaluate(() =>
     window.sessionStorage.getItem("casework-public-header-session"),
@@ -991,6 +993,7 @@ test("repeated signed-out Try the demo navigation keeps Get started visible", as
 
   await page.locator("#demo1-entry").click();
   await page.waitForURL(url => /^\/demo\/(start|wizard)/.test(new URL(url).pathname));
+  await expect(page.locator("#login-entry")).toBeVisible();
   await expect(page.locator("#account-entry")).toBeVisible();
   fixture.verify();
 });
