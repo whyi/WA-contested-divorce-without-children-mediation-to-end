@@ -76,6 +76,8 @@ def retry_failed_extraction_job(
     db: Session,
     job_id: UUID,
     request_id: UUID,
+    *,
+    recheck_pdf_access: bool = False,
 ) -> DocumentExtractionJob | None:
     job = db.scalar(
         select(DocumentExtractionJob)
@@ -85,7 +87,13 @@ def retry_failed_extraction_job(
         )
         .with_for_update()
     )
-    if job is None or job.status != "failed":
+    if job is None:
+        return None
+    if job.status != "failed" and not (
+        recheck_pdf_access
+        and job.status == "needs_attention"
+        and job.error_code == "password_protected"
+    ):
         return job
     if job.attempts >= MAX_EXTRACTION_ATTEMPTS:
         return job
@@ -219,7 +227,7 @@ def process_extraction_job(
             _finish_job(job, "needs_attention", "source_changed")
             db.commit()
             return
-        if document.extension not in {"pdf", "docx"}:
+        if document.extension not in {"pdf", "docx", "doc"}:
             _finish_job(job, "needs_attention", "unsupported_file")
             db.commit()
             return
@@ -239,9 +247,12 @@ def process_extraction_job(
         try:
             extracted = extract_document(content, document.extension, get_settings())
         except DocumentExtractionError as error:
-            _finish_job(job, "needs_attention", error.error_code)
+            status = "failed" if error.error_code in {
+                "converter_unavailable", "conversion_timeout", "conversion_failed",
+            } else "needs_attention"
+            _finish_job(job, status, error.error_code)
             db.commit()
-            log_failure_event(logger, "extraction_needs_attention")
+            log_failure_event(logger, "extraction_job_failed" if status == "failed" else "extraction_needs_attention")
             return
         except UploadValidationError as error:
             _finish_job(job, "needs_attention", error.error_code)

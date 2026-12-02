@@ -31,6 +31,7 @@ from app.offer_response import (
     start_new_proposal_version,
     update_offer_attempt_state,
     update_offer_response,
+    reset_accepted_response,
     upload_offer_response_attachment,
 )
 from app.settlement_routes import list_settlement_offer_responses
@@ -66,6 +67,37 @@ class AsyncUpload:
 
 
 class OfferResponseAuthorizationTests(unittest.TestCase):
+    def test_reset_rejects_closed_historical_stale_and_unconfirmed_responses(self) -> None:
+        for invalid in ("closed", "historical", "stale", "unconfirmed", "rejected"):
+            with self.subTest(invalid=invalid):
+                case = SimpleNamespace(
+                    id=uuid4(), status="settlement",
+                    closed_at=object() if invalid == "closed" else None,
+                )
+                selection = SimpleNamespace(id=uuid4(), case_id=case.id)
+                attempt = SimpleNamespace(id=uuid4(), revision=3)
+                latest = SimpleNamespace(id=uuid4()) if invalid == "historical" else attempt
+                record = SimpleNamespace(outcome="rejected" if invalid == "rejected" else "accepted")
+                current = SimpleNamespace(sent_confirmed=invalid != "unconfirmed")
+                db = Mock()
+                with (
+                    patch("app.offer_response._authorized_selection", return_value=(case, selection)),
+                    patch("app.offer_response._lock_case", return_value=case),
+                    patch("app.offer_response._attempt_for_selection", return_value=attempt),
+                    patch("app.asset_mediation.latest_attempt", return_value=latest),
+                    patch("app.offer_response._response_record", return_value=record),
+                    patch("app.offer_response._read_response", return_value=current),
+                ):
+                    with self.assertRaises(HTTPException) as error:
+                        reset_accepted_response(
+                            case.id, selection.id,
+                            OfferSentConfirmation(expected_attempt_revision=2 if invalid == "stale" else 3),
+                            Response(), SimpleNamespace(id=uuid4()), db,
+                        )
+                self.assertEqual(error.exception.status_code, 409)
+                db.commit.assert_not_called()
+                self.assertEqual(record.outcome, "rejected" if invalid == "rejected" else "accepted")
+
     def test_case_write_authorization_precedes_selection_lookup(self) -> None:
         user = SimpleNamespace(id=uuid4())
         db = Mock()
@@ -105,8 +137,9 @@ class OfferResponseAuthorizationTests(unittest.TestCase):
                 db,
             )
 
-        self.assertEqual(result, {"status": "finalized"})
+        self.assertEqual(result, {"status": "finalized", "attempts_locked": True})
         self.assertEqual(case.status, "finalized")
+        self.assertIsNotNone(case.attempts_locked_at)
         db.commit.assert_called_once()
 
     def test_unconfirmed_offer_cannot_finalize_case(self) -> None:
@@ -137,6 +170,34 @@ class OfferResponseAuthorizationTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
         self.assertEqual(case.status, "settlement")
         db.commit.assert_not_called()
+
+    def test_reopened_locked_accepted_case_is_actually_closed_again(self) -> None:
+        from datetime import UTC, datetime
+
+        case_id, selection_id = uuid4(), uuid4()
+        locked_at = datetime.now(UTC)
+        case = SimpleNamespace(
+            id=case_id, status="settlement", closed_at=None,
+            closed_reason=None, attempts_locked_at=locked_at,
+        )
+        selection = SimpleNamespace(id=selection_id, case_id=case_id)
+        current = SimpleNamespace(
+            outcome="accepted", sent_documents_complete=True, sent_confirmed=True,
+        )
+        db = Mock()
+        with (
+            patch("app.offer_response._authorized_selection", return_value=(case, selection)),
+            patch("app.offer_response._lock_case", return_value=case),
+            patch("app.offer_response._response_record", return_value=SimpleNamespace()),
+            patch("app.offer_response._read_response", return_value=current),
+        ):
+            result = complete_accepted_case(case_id, selection_id, SimpleNamespace(id=uuid4()), db)
+        self.assertEqual(result, {"status": "finalized", "attempts_locked": True})
+        self.assertIsNotNone(case.closed_at)
+        self.assertEqual(case.status, "finalized")
+        self.assertEqual(case.closed_reason, "accepted")
+        self.assertEqual(case.attempts_locked_at, locked_at)
+        db.commit.assert_called_once()
 
     def test_case_finalization_database_failure_is_reported(self) -> None:
         case_id = uuid4()
@@ -208,7 +269,7 @@ class OfferResponseAuthorizationTests(unittest.TestCase):
 
 class OfferResponseUploadTests(unittest.IsolatedAsyncioTestCase):
     @patch("app.offer_response.enforce_attachment_quota")
-    async def test_uploaded_final_file_is_stored_without_extraction_or_delivery(self, _quota) -> None:
+    async def test_uploaded_final_file_is_stored_without_extraction(self, _quota) -> None:
         case_id = uuid4()
         selection = SimpleNamespace(
             id=uuid4(), case_id=case_id, run_id=uuid4(), scenario_id="saved"
@@ -232,7 +293,6 @@ class OfferResponseUploadTests(unittest.IsolatedAsyncioTestCase):
             patch("app.offer_response.storage.put") as store,
             patch("app.offer_response.storage.delete") as delete,
             patch("app.settlement_routes.rank_settlement_scenarios") as rank,
-            patch("app.settlement_routes.deliver_export_files") as deliver,
         ):
             result = await upload_offer_response_attachment(
                 case_id,
@@ -260,7 +320,6 @@ class OfferResponseUploadTests(unittest.IsolatedAsyncioTestCase):
         _quota.assert_called_once_with(db, case_id)
         delete.assert_not_called()
         rank.assert_not_called()
-        deliver.assert_not_called()
 
     @patch("app.offer_response.enforce_attachment_quota")
     async def test_replacing_modified_source_invalidates_prior_review(self, _quota) -> None:
@@ -513,29 +572,6 @@ class OfferResponseTransitionTests(unittest.TestCase):
         )
         self.assertEqual(db.add.call_count, 2)
 
-    def test_counteroffer_continue_requires_an_attachment(self) -> None:
-        selection = SimpleNamespace(id=uuid4(), case_id=uuid4())
-        user = SimpleNamespace(id=uuid4())
-        current = SimpleNamespace(
-            sent_documents_complete=True,
-            sent_confirmed=True,
-            outcome="counteroffer",
-            counteroffer_attachment_present=False,
-            counteroffer=None,
-        )
-        with (
-            patch("app.offer_response._authorized_selection", return_value=(None, selection)),
-            patch("app.offer_response._response_record", return_value=object()),
-            patch("app.offer_response._read_response", return_value=current),
-            patch("app.offer_response._attempt_for_selection", return_value=SimpleNamespace(
-                id=uuid4(), frozen_at=object()
-            )),
-            patch("app.offer_response._lock_case"),
-        ):
-            with self.assertRaises(HTTPException) as raised:
-                continue_offer_response(selection.case_id, selection.id, Response(), user, Mock())
-        self.assertEqual(raised.exception.status_code, 409)
-
     def test_rejection_continues_without_an_attachment_and_acceptance_shows_checklist(self) -> None:
         case_id = uuid4()
         selection = SimpleNamespace(
@@ -581,13 +617,13 @@ class OfferResponseTransitionTests(unittest.TestCase):
         self.assertEqual(result["next_step"], "next_attempt")
         self.assertEqual(result["selection_id"], str(next_attempt.selection_id))
 
-    def test_rejection_and_counteroffer_continue_without_plan_attempt_limits(self) -> None:
+    def test_rejection_and_counteroffer_continue_within_pro_limit(self) -> None:
         case_id = uuid4()
         selection = SimpleNamespace(
             id=uuid4(), case_id=case_id, run_id=uuid4(), scenario_id="saved"
         )
         case = SimpleNamespace(id=case_id, profile_revision=2, settlement_revision=5)
-        user = SimpleNamespace(id=uuid4())
+        user = SimpleNamespace(id=uuid4(), attempt_plan="pro")
         attempt = SimpleNamespace(
             id=uuid4(),
             frozen_at=object(),
@@ -602,12 +638,13 @@ class OfferResponseTransitionTests(unittest.TestCase):
             },
             editable_state_json={},
         )
-        for outcome, has_counteroffer in (("rejected", False), ("counteroffer", True)):
+        for outcome in ("rejected", "counteroffer"):
             current = SimpleNamespace(
                 sent_documents_complete=True,
                 sent_confirmed=True,
                 outcome=outcome,
-                counteroffer_attachment_present=has_counteroffer,
+                counteroffer_attachment_present=False,
+                counteroffer=None,
             )
             db = Mock()
             db.scalar.return_value = None
@@ -635,6 +672,33 @@ class OfferResponseTransitionTests(unittest.TestCase):
                 for call in db.add.call_args_list
             ))
             db.commit.assert_called_once()
+
+    def test_legacy_continuation_blocks_new_attempt_at_each_plan_limit(self) -> None:
+        case_id = uuid4()
+        selection = SimpleNamespace(id=uuid4(), case_id=case_id)
+        case = SimpleNamespace(id=case_id, profile_revision=2, settlement_revision=5)
+        current = SimpleNamespace(sent_documents_complete=True, sent_confirmed=True,
+                                  outcome="rejected", counteroffer_attachment_present=False)
+        for plan, ordinal in (("free", 1), ("essential", 3), ("pro", 10), ("pro", 11)):
+            with self.subTest(plan=plan, ordinal=ordinal):
+                user = SimpleNamespace(id=uuid4(), attempt_plan=plan)
+                attempt = SimpleNamespace(id=uuid4(), frozen_at=object(), attempt_ordinal=ordinal,
+                                          snapshot_json={"revisions": {"profile": 2, "settlement": 5}})
+                db = Mock()
+                db.scalar.return_value = None
+                with (
+                    patch("app.offer_response._authorized_selection", return_value=(case, selection)),
+                    patch("app.offer_response._selection", return_value=selection),
+                    patch("app.offer_response._response_record", return_value=object()),
+                    patch("app.offer_response._read_response", return_value=current),
+                    patch("app.offer_response._attempt_for_selection", return_value=attempt),
+                    patch("app.offer_response._lock_case", return_value=case),
+                    self.assertRaises(HTTPException) as raised,
+                ):
+                    continue_offer_response(case_id, selection.id, Response(), user, db)
+                self.assertEqual(raised.exception.status_code, 403)
+                db.add.assert_not_called()
+                db.commit.assert_not_called()
 
     def test_acceptance_leads_only_to_checklist(self) -> None:
         selection = SimpleNamespace(id=uuid4(), case_id=uuid4())
@@ -667,7 +731,7 @@ class OfferResponseTransitionTests(unittest.TestCase):
 
     def test_counteroffers_create_independent_attempt_copies_within_the_limit(self) -> None:
         case_id = uuid4()
-        user = SimpleNamespace(id=uuid4(), settlement_attempt_limit=10)
+        user = SimpleNamespace(id=uuid4(), attempt_plan="pro")
         case = SimpleNamespace(id=case_id, profile_revision=2, settlement_revision=5)
         current = SimpleNamespace(
             sent_documents_complete=True,
@@ -746,7 +810,7 @@ class OfferResponseTransitionTests(unittest.TestCase):
 
     def test_modified_offer_values_and_sources_are_inherited_by_next_attempt(self) -> None:
         case_id = uuid4()
-        user = SimpleNamespace(id=uuid4(), settlement_attempt_limit=10)
+        user = SimpleNamespace(id=uuid4(), attempt_plan="pro")
         selection = SimpleNamespace(
             id=uuid4(),
             case_id=case_id,
@@ -948,10 +1012,7 @@ class OfferResponseTransitionTests(unittest.TestCase):
             attempt.frozen_snapshot_json["sent_confirmation"]["user_id_snapshot"],
             str(user.id),
         )
-        self.assertEqual(
-            attempt.frozen_snapshot_json["sent_attachments"],
-            [{"kind": "sent_docx"}, {"kind": "sent_xlsx"}],
-        )
+        self.assertEqual(attempt.frozen_snapshot_json["sent_attachments"], [])
         self.assertNotIn("outcome", attempt.frozen_snapshot_json)
         self.assertEqual(attempt.revision, 3)
         db.commit.assert_called_once()
@@ -1225,23 +1286,22 @@ class OfferResponseTransitionTests(unittest.TestCase):
             "https://app.leg.wa.gov/RCW/default.aspx?cite=4.64.080",
         ):
             self.assertIn(source, html)
-        self.assertIn("No statewide Superior Court family-law form titled", html)
-        self.assertIn("for garnishment, not a generic divorce judgment", html)
-        self.assertIn("signed, filed, or sufficient", html)
-        self.assertIn('id="settlement-response-accepted-file"', html)
-        self.assertIn("uploadAcceptedOfferDocument(file)", html)
-        self.assertIn('id="settlement-demo-attempt-status"', html)
-        self.assertIn("First sample attempt", html)
-        self.assertIn('body[data-demo-page="settlement"] .settlement-attempt-banner', html)
-        self.assertIn("position: fixed", html)
-        self.assertIn("min-height: 86px", html)
+        self.assertIn("The signed decree or order and case docket determine", html)
+        self.assertIn("Ask the Superior Court Clerk or qualified Washington counsel", html)
+        self.assertIn(
+            "The product does not send proposal documents or verify mediator receipt.",
+            html,
+        )
+        self.assertNotIn("/deliver", html)
+        self.assertNotIn('id="settlement-response-accepted-file"', html)
+        self.assertNotIn("uploadAcceptedOfferDocument", html)
+        self.assertNotIn('id="settlement-demo-attempt-status"', html)
+        self.assertNotIn("First sample attempt", html)
+        self.assertNotIn(".settlement-attempt-banner", html)
+        self.assertNotIn("position: fixed", html)
         self.assertIn('document.body.dataset.demoPage = "settlement"', html)
-        self.assertIn("The Free demo allows one attempt.", html)
-        self.assertIn("The Essential demo allows up to ${demoAttemptLimit} attempts.", html)
-        self.assertIn("settlementAttemptOrdinalLabel(settlementDemoAttemptOrdinal)", html)
+        self.assertIn("function settlementAttemptOrdinalLabel(ordinal)", html)
         self.assertIn('id="settlement-demo-add-counteroffer" type="button" hidden', html)
-        self.assertNotIn('id="settlement-response-confirm-sent"', html)
-        self.assertNotIn("saveSettlementAttemptState", html)
 
     def test_demo_attempt_freezes_chart_date_dragging(self) -> None:
         html = (Path(__file__).resolve().parents[1] / "src/app/static/index.html").read_text(
@@ -1288,12 +1348,12 @@ class OfferResponseTransitionTests(unittest.TestCase):
             'customMilestoneForm.addEventListener("submit"', 1
         )[1].split('customMilestoneList.addEventListener("click"', 1)[0])
 
-    def test_free_plan_demo_blocks_counteroffers_and_rejections(self) -> None:
+    def test_guided_demo_limits_attempts(self) -> None:
         html = (Path(__file__).resolve().parents[1] / "src/app/static/index.html").read_text(
             encoding="utf-8"
         )
         self.assertIn('id="settlement-demo-add-counteroffer" type="button" hidden', html)
-        self.assertIn("const demoAttemptLimit = demoSource === \"demo1\" ? 1 : 3;", html)
+        self.assertIn("const demoAttemptLimit = 4;", html)
         self.assertIn("settlementDemoAttemptOrdinal >= demoAttemptLimit", html)
         self.assertIn(
             'settlementDemoResponseNext.disabled =\n              settlementDemoResponseOutcome !== "accepted";',
@@ -1330,13 +1390,9 @@ class OfferResponseTransitionTests(unittest.TestCase):
             html,
         )
         self.assertIn("attempt_ordinal: 1,", html.split(
-            "function openDemoCaseChoiceDialog()", 1
-        )[1].split("async function createCaseFromDashboard", 1)[0])
-        self.assertIn(
-            "settlementDemoAttemptStatus.textContent =\n"
-            "                `${settlementAttemptOrdinalLabel(settlementDemoAttemptOrdinal)} sample attempt`;",
-            html,
-        )
+            "function startGuidedDemo()", 1
+        )[1].split("async function openActiveCase", 1)[0])
+        self.assertNotIn("settlementDemoAttemptStatus", html)
         continue_attempt = html.split(
             "function continueSettlementDemoAttempt()", 1
         )[1].split("settlementScenarioResults.addEventListener", 1)[0]
@@ -1349,16 +1405,17 @@ class OfferResponseTransitionTests(unittest.TestCase):
             continue_attempt.index("settlementDemoAttemptOrdinal += 1;"),
         )
 
-    def test_demo_attempt_history_and_local_counteroffer_storage(self) -> None:
+    def test_demo_attempt_history_without_file_management(self) -> None:
         html = (Path(__file__).resolve().parents[1] / "src/app/static/index.html").read_text(
             encoding="utf-8"
         )
         self.assertIn('id="demo-attempt-progress" aria-label="Demo negotiation attempts"', html)
         case_navigation = html.split('<nav class="demo-case-navigation"', 1)[1].split(
-            '<section class="demo-file-manager"', 1
+            '<section id="case-assets-view"', 1
         )[0]
-        self.assertLess(case_navigation.index('id="demo-current-case-title"'), case_navigation.index('id="demo-attempt-progress"'))
-        self.assertLess(case_navigation.index('id="demo-attempt-progress"'), case_navigation.index('id="demo-mediation-link"'))
+        self.assertLess(case_navigation.index('id="demo-current-case-status"'), case_navigation.index('id="demo-attempt-progress"'))
+        self.assertNotIn('id="demo-file-management-link"', case_navigation)
+        self.assertNotIn('id="demo-mediation-link"', case_navigation)
         self.assertIn('viewDemoAttempt(ordinal, { navigate: true })', html)
         self.assertIn('url.searchParams.set("attempt", String(ordinal));', html)
         self.assertIn('window.history.pushState(null, "", url)', html)
@@ -1369,11 +1426,7 @@ class OfferResponseTransitionTests(unittest.TestCase):
         self.assertIn("attempt_snapshots: { ...demoCaseData.attempt_snapshots", html)
         self.assertIn("current_draft: settlementDemoCurrentView", html)
         self.assertIn("setSettlementDemoAttemptFrozen(past || Boolean(snapshot.sent))", html)
-        self.assertIn('input.disabled = past;', html)
-        self.assertIn('file.size > 2 * 1024 * 1024', html)
-        self.assertIn('["pdf", "docx", "xlsx"].includes(extension)', html)
-        self.assertIn("demoCounterofferFileKey(ordinal)", html)
-        self.assertIn('settlementDemoCounterofferSaving', html)
+        self.assertNotIn('id="settlement-demo-counteroffer-file"', html)
 
 
 if __name__ == "__main__":

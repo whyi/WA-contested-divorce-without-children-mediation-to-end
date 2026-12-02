@@ -6,23 +6,29 @@ from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, TypeAlias
 from uuid import UUID
+from urllib.parse import quote
 
 from botocore.exceptions import BotoCoreError
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from app.analysis import router as analysis_router
+from app.asset_overview import AssetOverviewRead, AssetOverviewUpdate, OverviewScenarioExport, STANDARD_MILESTONES, with_case_milestones
+from app.asset_consolidation import asset_history_key, consolidate_document_assets
+from app.asset_mediation import record_download, router as asset_mediation_router
+from app.offer_documents import render_overview_scenario_draft
 from app.auth import verify_token
+from app.attempt_credits import assign_pending_account_credits
 from app.auth_routes import require_current_user, router as auth_router
 from app.billing_routes import router as billing_router
 from app.case_access import resolve_case_access
-from app.case_lifecycle import lifecycle_write_allowed, router as case_lifecycle_router
+from app.case_lifecycle import lifecycle_write_allowed, require_attempts_editable, router as case_lifecycle_router
 from app.case_limits import require_active_case_slot
 from app.config import get_settings
 from app.database import SessionLocal, get_db
@@ -32,14 +38,6 @@ from app.deletion import (
     delete_document_scope,
     router as deletion_router,
     scope_tombstone,
-)
-from app.documents import (
-    DOCX_MEDIA_TYPE,
-    PDF_MEDIA_TYPE,
-    convert_docx_to_pdf,
-    convert_pdf_to_docx,
-    extract_document,
-    render_template,
 )
 from app.extraction import MAX_EXTRACTION_RETRIES, retry_failed_extraction_job
 from app.failure_logging import log_failure_event
@@ -60,30 +58,27 @@ from app.models import (
     DocumentExtractionJob,
     NegotiationEvent,
     SettlementNegotiationAttempt,
+    SettlementOfferResponse,
     User,
 )
 from app.property_tracing import (
     AssetClassification,
+    DocumentAssetRow,
     PropertyAsset,
     PropertyTracingUpdate,
     RelationshipMilestones,
     classify_asset,
 )
+from app.party_identity import case_party_context, map_party_assets
 from app.materials import router as materials_router
 from app.offer_response import router as offer_response_router
 from app.review import router as review_router
-from app.settlement_routes import demo_export_router, router as settlement_router
+from app.settlement_routes import _require_real_case_exports, demo_export_router, router as settlement_router
 from app.wizard_attempt import router as wizard_attempt_router
-from app.wizard_intake import router as wizard_intake_router
-from app.services import (
-    Artifact,
-    get_case_or_none,
-    get_document_or_none,
-    store_artifacts,
-)
+from app.wizard_intake import WizardIntakeDraft, router as wizard_intake_router
+from app.services import get_case_or_none, get_document_or_none
 from app.storage import ObjectStorage
 from app.uat_fixtures import track_owner_beta_fixture_case
-from app.validation import UploadValidationError, validate_upload
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -175,9 +170,22 @@ app.include_router(settlement_router)
 app.include_router(wizard_intake_router)
 app.include_router(wizard_attempt_router)
 app.include_router(demo_export_router)
+app.include_router(asset_mediation_router)
 
 DbSession: TypeAlias = Annotated[Session, Depends(get_db)]
 LOGIN_PAGE = Path(__file__).parent / "static" / "index.html"
+HOMEPAGE_DEMO_IMAGES = {
+    "attempt-1.png": LOGIN_PAGE.with_name("homepage-preview-attempt-1.png"),
+    "counteroffer.png": LOGIN_PAGE.with_name("homepage-preview-counteroffer.png"),
+    "attempt-2.png": LOGIN_PAGE.with_name("homepage-preview-attempt-2.png"),
+    "accepted-choice.png": LOGIN_PAGE.with_name("homepage-preview-accepted-choice.png"),
+    "offer-accepted.png": LOGIN_PAGE.with_name("homepage-preview-offer-accepted.png"),
+}
+
+
+def is_working_page_path(path: str) -> bool:
+    normalized = path.rstrip("/")
+    return normalized in {"/settlement-completion", "/rejection-completion", "/case", "/onboarding"} or normalized.startswith(("/case/", "/onboarding/"))
 
 
 @app.middleware("http")
@@ -186,6 +194,29 @@ async def authenticate_and_authorize_case_data(
     call_next: RequestResponseEndpoint,
 ) -> Response:
     path = request.url.path
+    if path == "/demo" or path.startswith("/demo/"):
+        source = request.query_params.get("source", "demo1")
+        if source != "demo1":
+            status = 404 if source == "demo2" else 400
+            detail = "Demo not found." if source == "demo2" else "Invalid demo source."
+            return JSONResponse(status_code=status, content={"detail": detail})
+    if request.method in {"GET", "HEAD"} and is_working_page_path(path):
+        try:
+            with SessionLocal() as db:
+                require_current_user(request, db)
+            request.state.header_session_verified = True
+        except HTTPException as error:
+            if error.status_code == 401 or (
+                error.status_code == 503 and error.detail == "Authentication is not configured."
+            ):
+                return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+            return JSONResponse(status_code=error.status_code, content={"detail": error.detail}, headers={"Cache-Control": "no-store"})
+        except SQLAlchemyError as error:
+            log_failure_event(logger, "working_page_session_check_failed", error)
+            return JSONResponse(status_code=503, content={"detail": "Your session could not be verified. Please retry."}, headers={"Cache-Control": "no-store"})
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     is_case_data_path = (
         path == "/cases"
         or path.startswith("/cases/")
@@ -222,7 +253,11 @@ async def authenticate_and_authorize_case_data(
             token = authorization[7:]
         if not token:
             return JSONResponse(status_code=401, content={"detail": "Authentication required."})
-        if request.cookies.get("auth_access") and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        if (
+            request.url.path != "/api/auth/logout"
+            and request.cookies.get("auth_access")
+            and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        ):
             csrf_cookie = request.cookies.get("auth_csrf")
             csrf_header = request.headers.get("x-csrf-token")
             if (
@@ -344,6 +379,8 @@ class CaseCreate(BaseModel):
     def metadata_cannot_set_existing_offer(cls, value: dict) -> dict:
         if EXISTING_OFFER_METADATA_KEY in value:
             raise ValueError("Use existing_offer to record an existing offer.")
+        if "asset_overview" in value:
+            raise ValueError("Use the asset-overview endpoint to record dated balances.")
         return value
 
 
@@ -352,10 +389,36 @@ class CaseRead(BaseModel):
 
     id: UUID
     status: str
+    closed_at: datetime | None
+    closed_reason: str | None
+    attempts_locked_at: datetime | None
     metadata_json: dict
     asset_liability_inventory: dict
     relationship_milestones: dict
     property_assets: list[dict]
+
+
+class WorkspaceDocumentRead(BaseModel):
+    id: UUID
+    extension: str
+    size_bytes: int
+    created_at: datetime
+    original_filename: str | None = None
+
+
+class WorkspaceAttemptRead(BaseModel):
+    ordinal: int
+    frozen: bool
+    profile: dict | None
+
+
+class CaseWorkspaceRead(BaseModel):
+    case: CaseRead
+    intake: WizardIntakeDraft
+    attempts: list[WorkspaceAttemptRead]
+    documents: list[WorkspaceDocumentRead]
+    asset_overview: AssetOverviewRead
+    accepted_offer_url: str | None = None
 
 
 class ClassifiedPropertyAsset(PropertyAsset):
@@ -417,22 +480,13 @@ class DocumentExtractionStatus(BaseModel):
     page_count: int | None
 
 
-class RenderResponse(BaseModel):
-    docx: DocumentRead
-    pdf: DocumentRead
-
-
-class ConversionResponse(BaseModel):
-    document: DocumentRead
-    extraction: ExtractionRead
-
-
 class DashboardCaseStatus(BaseModel):
     id: UUID
     status: str
     title: str
     workflow_mode: Literal["upload", "wizard"] | None
     attempt_ordinal: int
+    workspace_started: bool
 
 
 class DashboardData(BaseModel):
@@ -457,33 +511,11 @@ def _document_response(document) -> DocumentRead:
     )
 
 
-def _read_upload(upload: UploadFile) -> bytes:
-    content = upload.file.read(settings.max_upload_bytes + 1)
-    try:
-        validate_upload(
-            upload.filename or "",
-            content,
-            "docx" if (upload.filename or "").lower().endswith(".docx") else "pdf",
-            settings.max_upload_bytes,
-        )
-    except UploadValidationError as error:
-        status = 413 if len(content) > settings.max_upload_bytes else 415
-        raise HTTPException(status_code=status, detail=str(error)) from error
-    return content
-
-
 def _require_case(db: Session, case_id: UUID) -> Case:
     case = get_case_or_none(db, case_id)
     if case is None:
         raise HTTPException(status_code=404, detail="Case not found.")
     return case
-
-
-def _extract(content: bytes, extension: str):
-    try:
-        return extract_document(content, extension, settings)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.get("/healthz")
@@ -497,28 +529,61 @@ def support_configuration(response: Response) -> dict[str, str | None]:
     return {"contact_url": settings.support_contact_url}
 
 
+def _application_page(*, signed_in: bool = False) -> HTMLResponse:
+    html = LOGIN_PAGE.read_text(encoding="utf-8")
+    if signed_in:
+        html = html.replace('<html lang="en">', '<html lang="en" data-header-session="verified">', 1)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store", "Vary": "Cookie, Authorization"})
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-def home() -> HTMLResponse:
-    return HTMLResponse(LOGIN_PAGE.read_text(encoding="utf-8"))
+@app.get("/pricing", response_class=HTMLResponse, include_in_schema=False)
+def home(request: Request) -> HTMLResponse:
+    signed_in = False
+    if request.cookies.get("auth_access") or request.headers.get("authorization", "").startswith("Bearer "):
+        try:
+            with SessionLocal() as db:
+                require_current_user(request, db)
+            signed_in = True
+        except HTTPException as error:
+            if error.status_code != 401 and not (
+                error.status_code == 503 and error.detail == "Authentication is not configured."
+            ):
+                raise
+        except SQLAlchemyError as error:
+            log_failure_event(logger, "public_page_session_check_failed", error)
+            raise HTTPException(status_code=503, detail="Your session could not be verified. Please retry.") from error
+    return _application_page(signed_in=signed_in)
+
+
+@app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+def account_notices() -> HTMLResponse:
+    return HTMLResponse(
+        LOGIN_PAGE.with_name("auth-notices.html").read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/homepage-preview/{image_name}", include_in_schema=False)
+def homepage_demo_image(image_name: str) -> FileResponse:
+    image_path = HOMEPAGE_DEMO_IMAGES.get(image_name)
+    if image_path is None:
+        raise HTTPException(status_code=404, detail="Homepage demo image not found.")
+    return FileResponse(image_path, media_type="image/png")
 
 
 @app.get("/demo", response_class=HTMLResponse, include_in_schema=False)
 def demo_asset_overview(request: Request) -> Response:
-    source = request.query_params.get("source", "demo2")
     case_id = request.query_params.get("demo_case_id")
-    if source not in {"demo1", "demo2"}:
-        raise HTTPException(status_code=400, detail="Invalid demo source.")
     if not case_id:
-        return RedirectResponse(f"/demo/start?source={source}")
-    return home()
+        return RedirectResponse("/demo/start?source=demo1")
+    return _application_page()
 
 
 @app.get("/demo/start", response_class=HTMLResponse, include_in_schema=False)
 def demo_start_page(request: Request) -> Response:
-    source = request.query_params.get("source", "demo1")
-    if source not in {"demo1", "demo2"}:
-        raise HTTPException(status_code=400, detail="Invalid demo source.")
-    return home()
+    return _application_page()
 
 
 @app.get(
@@ -531,15 +596,28 @@ def demo_start_page(request: Request) -> Response:
     response_class=HTMLResponse,
     include_in_schema=False,
 )
-@app.get("/demo/documents", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/demo/wizard", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/demo/files", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/settlement-completion", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/rejection-completion", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/onboarding/upload", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/onboarding/wizard", response_class=HTMLResponse, include_in_schema=False)
-def onboarding_page() -> HTMLResponse:
-    return home()
+@app.get("/case/assets", response_class=HTMLResponse, include_in_schema=False)
+def onboarding_page(request: Request) -> HTMLResponse:
+    return _application_page(signed_in=getattr(request.state, "header_session_verified", False))
+
+
+@app.get("/demo/documents", include_in_schema=False)
+@app.get("/demo/files", include_in_schema=False)
+@app.get("/onboarding/upload", include_in_schema=False)
+@app.get("/case/files", include_in_schema=False)
+def legacy_upload_page(request: Request) -> RedirectResponse:
+    destination = {
+        "/demo/documents": "/demo/wizard",
+        "/demo/files": "/demo",
+        "/onboarding/upload": "/onboarding/wizard",
+        "/case/files": "/case/assets",
+    }[request.url.path]
+    query = request.url.query
+    return RedirectResponse(f"{destination}?{query}" if query else destination)
 
 
 @app.get("/demo/1", include_in_schema=False)
@@ -548,16 +626,15 @@ def demo_one_entry() -> RedirectResponse:
     return RedirectResponse("/demo/start?source=demo1")
 
 
-@app.get("/demo/2", include_in_schema=False)
-@app.get("/demo/2/dashboard", include_in_schema=False)
 @app.get("/demo/dashboard", include_in_schema=False)
-def demo_two_entry() -> RedirectResponse:
-    return RedirectResponse("/demo/start?source=demo2")
+def demo_dashboard_entry() -> RedirectResponse:
+    return RedirectResponse("/demo/start?source=demo1")
 
 
 @app.get("/api/v1/dashboard/status", response_model=DashboardStatus)
 def dashboard_status(
     user: Annotated[User, Depends(require_current_user)],
+    response: Response,
     db: DbSession,
 ) -> DashboardStatus:
     try:
@@ -568,6 +645,14 @@ def dashboard_status(
                 Case.metadata_json,
                 func.coalesce(func.max(SettlementNegotiationAttempt.attempt_ordinal), 1),
                 CaseMembership.role,
+                select(Document.id).where(
+                    Document.case_id == Case.id,
+                    ~select(DeletionTombstone.id).where(
+                        DeletionTombstone.scope_type == "document",
+                        DeletionTombstone.scope_id == Document.id,
+                    ).exists(),
+                ).exists(),
+                func.count(SettlementNegotiationAttempt.id),
             )
             .join(CaseMembership, CaseMembership.case_id == Case.id)
             .outerjoin(
@@ -598,12 +683,15 @@ def dashboard_status(
 
     cases = []
     active_case_count = 0
-    for case_id, case_status, metadata, attempt_ordinal, role in rows:
+    for case_id, case_status, metadata, attempt_ordinal, role, has_documents, attempt_count in rows:
         metadata = metadata if isinstance(metadata, dict) else {}
         case_title = metadata.get("case_title")
         if not isinstance(case_title, str) or not case_title.strip():
             case_title = "New case"
         workflow_mode = metadata.get("workflow_mode")
+        asset_overview = metadata.get("asset_overview")
+        overview = asset_overview.get("overview") if isinstance(asset_overview, dict) else None
+        snapshots = overview.get("snapshots") if isinstance(overview, dict) else None
         cases.append(
             DashboardCaseStatus(
                 id=case_id,
@@ -611,10 +699,22 @@ def dashboard_status(
                 title=case_title.strip(),
                 workflow_mode=workflow_mode if workflow_mode in {"upload", "wizard"} else None,
                 attempt_ordinal=attempt_ordinal,
+                workspace_started=(
+                    metadata.get("resume_stage") != "wizard" and (
+                        attempt_count > 0
+                        or metadata.get("wizard_completed") is True
+                        or (workflow_mode != "wizard" and (
+                            metadata.get("workspace_started") is True
+                            or bool(has_documents)
+                            or (isinstance(snapshots, list) and bool(snapshots))
+                        ))
+                    )
+                ),
             )
         )
         if role == "owner":
             active_case_count += 1
+    response.headers["Cache-Control"] = "no-store"
     return DashboardStatus(
         data=DashboardData(
             has_cases=bool(cases),
@@ -663,8 +763,7 @@ def create_case(payload: CaseCreate, request: Request, db: DbSession) -> Case:
     case_metadata = dict(payload.metadata)
     if payload.case_title and payload.case_title.strip():
         case_metadata["case_title"] = payload.case_title.strip()
-    if payload.workflow_mode:
-        case_metadata["workflow_mode"] = payload.workflow_mode
+    case_metadata["workflow_mode"] = "wizard"
     if payload.existing_offer is not None:
         case_metadata[EXISTING_OFFER_METADATA_KEY] = build_offer_record(
             payload.existing_offer.exists, payload.existing_offer.notes, []
@@ -679,6 +778,7 @@ def create_case(payload: CaseCreate, request: Request, db: DbSession) -> Case:
     db.add(case)
     db.flush()
     db.add(CaseMembership(case_id=case.id, user_id=request.state.user_id, role="owner"))
+    assign_pending_account_credits(db, case, user_id)
     track_owner_beta_fixture_case(db, request.state.user_id, case, settings)
     db.commit()
     db.refresh(case)
@@ -689,11 +789,388 @@ def create_case(payload: CaseCreate, request: Request, db: DbSession) -> Case:
 def read_case(case_id: UUID, db: DbSession) -> Case:
     return _require_case(db, case_id)
 
+@app.get("/cases/{case_id}/workspace", response_model=CaseWorkspaceRead)
+def read_case_workspace(case_id: UUID, response: Response, db: DbSession) -> CaseWorkspaceRead:
+    try:
+        case = _require_case(db, case_id)
+        attempts = db.scalars(
+            select(SettlementNegotiationAttempt)
+            .where(SettlementNegotiationAttempt.case_id == case_id)
+            .order_by(SettlementNegotiationAttempt.attempt_ordinal)
+        ).all()
+        latest = attempts[-1] if attempts else None
+        ordinal = latest.attempt_ordinal if latest is not None else 1
+        mediation = (case.metadata_json or {}).get("asset_mediation", {}).get(str(ordinal), {})
+        accepted_offer_url = None
+        if case.closed_reason != "stopped" and not mediation.get("stopped"):
+            if mediation.get("sent") and mediation.get("outcome") == "accepted":
+                accepted_offer_url = f"/settlement-completion?case_id={case.id}&asset_attempt={ordinal}"
+            elif latest is not None and latest.sent_confirmed_at is not None:
+                outcome = db.scalar(
+                    select(SettlementOfferResponse.outcome).where(
+                        SettlementOfferResponse.case_id == case.id,
+                        SettlementOfferResponse.selection_id == latest.selection_id,
+                    )
+                )
+                if outcome == "accepted":
+                    accepted_offer_url = f"/settlement-completion?case_id={case.id}&selection_id={latest.selection_id}"
+        documents = db.scalars(
+            select(Document)
+            .where(
+                Document.case_id == case_id,
+                ~select(DeletionTombstone.id).where(
+                    DeletionTombstone.scope_type == "document",
+                    DeletionTombstone.scope_id == Document.id,
+                ).exists(),
+            )
+            .order_by(Document.created_at, Document.id)
+        ).all()
+        response.headers["Cache-Control"] = "no-store"
+        asset_overview = AssetOverviewRead.model_validate(
+            (case.metadata_json or {}).get("asset_overview", {})
+        )
+        asset_overview.party_context = case_party_context(db, case)
+        asset_overview.overview = with_case_milestones(case, asset_overview.overview)
+        asset_overview.overview.document_assets = [
+            DocumentAssetRow.model_validate(record) for record in map_party_assets(
+                consolidate_document_assets(
+                    [record.model_dump(mode="json") for record in asset_overview.overview.document_assets],
+                    asset_overview.party_context,
+                ),
+                asset_overview.party_context,
+            )
+        ]
+        asset_overview.history_keys = {
+            str(record.id): asset_history_key(record) for record in asset_overview.overview.document_assets
+        }
+        return CaseWorkspaceRead(
+            case=CaseRead.model_validate(case),
+            intake=WizardIntakeDraft.model_validate(case.wizard_intake_json or {}),
+            asset_overview=asset_overview,
+            accepted_offer_url=accepted_offer_url,
+            attempts=[
+                WorkspaceAttemptRead(
+                    ordinal=attempt.attempt_ordinal,
+                    frozen=attempt.frozen_at is not None or attempt.finalized_at is not None,
+                    profile=(
+                        attempt.finalized_snapshot_json
+                        or attempt.frozen_snapshot_json
+                        or attempt.snapshot_json
+                    ).get("case_profile"),
+                )
+                for attempt in attempts
+            ],
+            documents=[
+                WorkspaceDocumentRead(
+                    id=document.id,
+                    extension=document.extension,
+                    size_bytes=document.size_bytes,
+                    created_at=document.created_at,
+                    original_filename=document.original_filename,
+                )
+                for document in documents
+            ],
+        )
+    except (SQLAlchemyError, ValueError, KeyError, TypeError) as error:
+        log_failure_event(logger, "case_workspace_lookup_failed", error)
+        raise HTTPException(status_code=503, detail="Your saved case information is unavailable. Please retry.") from error
+
+
+@app.put("/cases/{case_id}/asset-overview", response_model=AssetOverviewRead)
+def save_case_asset_overview(
+    case_id: UUID,
+    payload: AssetOverviewUpdate,
+    response: Response,
+    user: Annotated[User, Depends(require_current_user)],
+    db: DbSession,
+) -> AssetOverviewRead:
+    try:
+        case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+        membership = resolve_case_access(db, case_id, user.id)
+        if case is None or membership is None:
+            raise HTTPException(status_code=404, detail="Case not found.")
+        if membership.role != "owner":
+            raise HTTPException(status_code=403, detail="Only the case owner can edit asset values.")
+        require_attempts_editable(case)
+        if case.closed_at is not None or case.status == "finalized":
+            raise HTTPException(status_code=409, detail="This case is read-only.")
+        latest = db.scalar(
+            select(SettlementNegotiationAttempt)
+            .where(SettlementNegotiationAttempt.case_id == case_id)
+            .order_by(SettlementNegotiationAttempt.attempt_ordinal.desc()).limit(1)
+        )
+        if latest is not None and (latest.frozen_at is not None or latest.finalized_at is not None):
+            raise HTTPException(status_code=409, detail="The latest attempt is read-only.")
+        metadata = dict(case.metadata_json or {})
+        current = AssetOverviewRead.model_validate(metadata.get("asset_overview", {}))
+        if current.revision != payload.expected_revision:
+            raise HTTPException(status_code=409, detail="Asset values changed. Reload before saving.")
+        prior = with_case_milestones(case, current.overview)
+        date_changes = {}
+        for key in STANDARD_MILESTONES:
+            milestone = next((item for item in prior.milestones if item.intake_key == key), None)
+            replacement = next((item for item in payload.overview.milestones if item.intake_key == key), None)
+            if milestone is not None and replacement is None and key in {"marriage", "petition"}:
+                raise HTTPException(status_code=422, detail="Marriage and petition filing dates are required. Edit the date instead of removing it.")
+            if (replacement.date if replacement else None) != (milestone.date if milestone else None):
+                date_changes[key] = replacement.date if replacement else None
+        if date_changes:
+            draft = WizardIntakeDraft.model_validate(case.wizard_intake_json or {})
+            for milestone in prior.milestones:
+                if milestone.intake_key is not None:
+                    getattr(draft.dates, milestone.intake_key).date = milestone.date
+            profile_dates = dict(case.relationship_milestones or {})
+            for key, value in date_changes.items():
+                item = getattr(draft.dates, key)
+                item.date, item.unknown = value, False
+                profile_dates[STANDARD_MILESTONES[key][0]] = value.isoformat() if value else None
+            case.relationship_milestones = profile_dates
+            case.wizard_intake_json = draft.model_dump(mode="json")
+            case.wizard_intake_revision = (case.wizard_intake_revision or 0) + 1
+        if "your_role" in payload.model_fields_set:
+            draft = WizardIntakeDraft.model_validate(case.wizard_intake_json or {})
+            if draft.role != payload.your_role:
+                draft.role = payload.your_role
+                case.wizard_intake_json = draft.model_dump(mode="json")
+                case.wizard_intake_revision = (case.wizard_intake_revision or 0) + 1
+        context = case_party_context(db, case)
+        overview = with_case_milestones(case, payload.overview)
+        overview.document_assets = [
+            DocumentAssetRow.model_validate(record) for record in map_party_assets(
+                consolidate_document_assets(
+                    [record.model_dump(mode="json") for record in overview.document_assets], context,
+                ), context,
+            )
+        ]
+        result = AssetOverviewRead(revision=current.revision + 1, overview=overview, party_context=context)
+        result.history_keys = {str(record.id): asset_history_key(record) for record in overview.document_assets}
+        metadata["asset_overview"] = result.model_dump(mode="json", exclude={"party_context", "history_keys"})
+        case.metadata_json = metadata
+        db.commit()
+        response.headers["Cache-Control"] = "no-store"
+        return result
+    except (SQLAlchemyError, ValueError, KeyError, TypeError) as error:
+        db.rollback()
+        log_failure_event(logger, "asset_overview_save_failed", error)
+        raise HTTPException(status_code=503, detail="Asset values were not saved. Please retry.") from error
+
+
+@app.post("/cases/{case_id}/asset-overview/exports/{format}")
+def download_asset_overview_scenario(
+    case_id: UUID,
+    format: Literal["docx", "xlsx"],
+    payload: OverviewScenarioExport,
+    user: Annotated[User, Depends(require_current_user)],
+    db: DbSession,
+) -> Response:
+    try:
+        _require_real_case_exports()
+        case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+        if case is None:
+            raise HTTPException(status_code=404, detail="Case not found.")
+        membership = resolve_case_access(db, case_id, user.id)
+        if membership is None:
+            raise HTTPException(status_code=404, detail="Case not found.")
+        if membership.role != "owner":
+            raise HTTPException(status_code=403, detail="Only the owner can download case proposal drafts.")
+        latest = db.scalar(
+            select(SettlementNegotiationAttempt)
+            .where(SettlementNegotiationAttempt.case_id == case_id)
+            .order_by(SettlementNegotiationAttempt.attempt_ordinal.desc()).limit(1)
+        )
+        current_ordinal = latest.attempt_ordinal if latest is not None else 1
+        if payload.attempt_ordinal > current_ordinal:
+            raise HTTPException(status_code=409, detail="This attempt is not available.")
+        attempt = latest if payload.attempt_ordinal == current_ordinal else db.scalar(
+            select(SettlementNegotiationAttempt).where(
+                SettlementNegotiationAttempt.case_id == case_id,
+                SettlementNegotiationAttempt.attempt_ordinal == payload.attempt_ordinal,
+            )
+        )
+        if payload.attempt_ordinal < current_ordinal and attempt is None:
+            raise HTTPException(status_code=409, detail="The saved attempt is unavailable.")
+        metadata = case.metadata_json or {}
+        historical = False
+        if attempt is not None and (
+            payload.attempt_ordinal < current_ordinal
+            or attempt.frozen_at is not None or attempt.finalized_at is not None
+        ):
+            snapshot = attempt.finalized_snapshot_json or attempt.frozen_snapshot_json or attempt.snapshot_json
+            profile = snapshot.get("case_profile")
+            if not isinstance(profile, dict) or not isinstance(profile.get("metadata"), dict):
+                raise HTTPException(status_code=409, detail="The saved attempt profile is unavailable.")
+            metadata = profile["metadata"]
+            historical = True
+        saved = AssetOverviewRead.model_validate(metadata.get("asset_overview", {}))
+        if payload.expected_revision != saved.revision:
+            raise HTTPException(status_code=409, detail="Asset values changed. Reload before downloading.")
+        overview = saved.overview if historical else with_case_milestones(case, saved.overview)
+        if payload.proposal_redacted:
+            raise HTTPException(status_code=409, detail="This proposal was redacted after material deletion and cannot be downloaded.")
+        content = render_overview_scenario_draft(overview, payload, format)
+        if len(content) > get_settings().max_upload_bytes:
+            raise HTTPException(status_code=413, detail="Generated draft exceeds the file size limit.")
+        media_type = (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if format == "docx"
+            else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        filename = "cr2a-proposal-draft.docx" if format == "docx" else "property-schedule-draft.xlsx"
+        record_download(db, case, payload, format)
+        return Response(content=content, media_type=media_type, headers={
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        })
+    except ValueError as error:
+        log_failure_event(logger, "asset_scenario_export_invalid", error)
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        log_failure_event(logger, "asset_scenario_export_failed", error)
+        raise HTTPException(status_code=503, detail="Draft download failed. Your work is unchanged; retry.") from error
+
+
+class WorkspaceEntryRead(BaseModel):
+    workspace_started: bool = True
+
+
+class WorkspaceEntryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    complete_wizard: bool = False
+    screen: Literal["wizard", "attempt"] = "attempt"
+
+
+@app.post("/cases/{case_id}/workspace-entry", response_model=WorkspaceEntryRead)
+def record_workspace_entry(
+    case_id: UUID,
+    response: Response,
+    user: Annotated[User, Depends(require_current_user)],
+    db: DbSession,
+    payload: WorkspaceEntryRequest | None = None,
+) -> WorkspaceEntryRead:
+    try:
+        case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+        membership = resolve_case_access(db, case_id, user.id)
+        if case is None or membership is None:
+            raise HTTPException(status_code=404, detail="Case not found.")
+        if membership.role != "owner":
+            raise HTTPException(status_code=403, detail="Only the case owner can continue onboarding.")
+        if case.closed_at is not None or case.status == "finalized":
+            raise HTTPException(status_code=409, detail="This case is closed or read-only.")
+        metadata = dict(case.metadata_json or {})
+        if metadata.get("onboarding_reset"):
+            raise HTTPException(status_code=409, detail="Finish discarding onboarding before entering an attempt.")
+        screen = payload.screen if payload is not None else "attempt"
+        if screen == "wizard" and payload is not None and payload.complete_wizard:
+            raise HTTPException(status_code=422, detail="Complete intake before entering the attempt screen.")
+        metadata["resume_stage"] = screen
+        if screen == "attempt":
+            metadata["workspace_started"] = True
+        if payload is not None and payload.complete_wizard:
+            metadata["wizard_completed"] = True
+        case.metadata_json = metadata
+        db.commit()
+        response.headers["Cache-Control"] = "no-store"
+        return WorkspaceEntryRead(workspace_started=metadata.get("workspace_started") is True)
+    except SQLAlchemyError as error:
+        db.rollback()
+        log_failure_event(logger, "case_workspace_entry_failed", error)
+        raise HTTPException(status_code=503, detail="Case progress was not saved. Please retry.") from error
+
 
 class WorkflowModeUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     workflow_mode: Literal["upload", "wizard"]
+
+
+class OnboardingStateRead(BaseModel):
+    workflow_mode: Literal["upload", "wizard"] | None
+    has_work: bool
+    reset_pending: bool
+    reset_target: Literal["upload", "wizard"] | None = None
+
+
+@app.get("/cases/{case_id}/onboarding-state", response_model=OnboardingStateRead)
+def read_onboarding_state(case_id: UUID, response: Response, db: DbSession) -> OnboardingStateRead:
+    try:
+        case = _require_case(db, case_id)
+        metadata = case.metadata_json or {}
+        mode = metadata.get("workflow_mode")
+        has_documents = db.scalar(select(Document.id).where(Document.case_id == case_id).limit(1)) is not None
+        intake = WizardIntakeDraft.model_validate(case.wizard_intake_json or {})
+        offer = metadata.get(EXISTING_OFFER_METADATA_KEY)
+        has_offer = isinstance(offer, dict) and bool(
+            offer.get("exists") is True or offer.get("notes") or offer.get("document_ids")
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return OnboardingStateRead(
+            workflow_mode=mode if mode in {"upload", "wizard"} else None,
+            has_work=(
+                has_documents or intake != WizardIntakeDraft()
+                or has_offer
+            ),
+            reset_pending=bool(metadata.get("onboarding_reset")),
+            reset_target=metadata.get("onboarding_reset"),
+        )
+    except SQLAlchemyError as error:
+        log_failure_event(logger, "onboarding_state_failed", error)
+        raise HTTPException(status_code=503, detail="Your saved work could not be checked. Please retry.") from error
+
+
+class OnboardingResetRequest(WorkflowModeUpdate):
+    confirmation: Literal["DISCARD ONBOARDING"]
+
+
+@app.post("/cases/{case_id}/onboarding-reset", response_model=OnboardingStateRead)
+def reset_onboarding(
+    case_id: UUID,
+    payload: OnboardingResetRequest,
+    response: Response,
+    user: Annotated[User, Depends(require_current_user)],
+    db: DbSession,
+) -> OnboardingStateRead:
+    try:
+        case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+        membership = resolve_case_access(db, case_id, user.id)
+        if case is None or membership is None:
+            raise HTTPException(status_code=404, detail="Case not found.")
+        if membership.role != "owner":
+            raise HTTPException(status_code=403, detail="Only the case owner can discard onboarding.")
+        if case.closed_at is not None or case.status == "finalized":
+            raise HTTPException(status_code=409, detail="This case is closed or read-only.")
+        if db.scalar(select(SettlementNegotiationAttempt.id).where(
+            SettlementNegotiationAttempt.case_id == case_id,
+        ).limit(1)) is not None or (case.metadata_json or {}).get("workspace_started") is True:
+            raise HTTPException(status_code=409, detail="Onboarding cannot be discarded after entering an attempt.")
+        metadata = dict(case.metadata_json or {})
+        pending = metadata.get("onboarding_reset")
+        if pending and pending != payload.workflow_mode:
+            raise HTTPException(status_code=409, detail="Finish the pending mode change before choosing another mode.")
+        metadata["onboarding_reset"] = payload.workflow_mode
+        case.metadata_json = metadata
+        db.commit()
+        document_ids = list(db.scalars(select(Document.id).where(Document.case_id == case_id)))
+        for document_id in document_ids:
+            delete_document_scope(db, user, case_id, document_id, storage)
+        case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+        metadata = dict(case.metadata_json or {})
+        for key in [EXISTING_OFFER_METADATA_KEY, "asset_overview", "workspace_started", "wizard_completed", "resume_stage", "onboarding_reset"]:
+            metadata.pop(key, None)
+        metadata["workflow_mode"] = payload.workflow_mode
+        case.metadata_json = metadata
+        case.wizard_intake_json = WizardIntakeDraft().model_dump(mode="json")
+        case.wizard_intake_revision = (case.wizard_intake_revision or 0) + 1
+        case.property_assets = []
+        case.relationship_milestones = {}
+        case.asset_liability_inventory = {}
+        db.commit()
+        response.headers["Cache-Control"] = "no-store"
+        return OnboardingStateRead(workflow_mode=payload.workflow_mode, has_work=False, reset_pending=False)
+    except SQLAlchemyError as error:
+        db.rollback()
+        log_failure_event(logger, "onboarding_reset_failed", error)
+        raise HTTPException(status_code=503, detail="Discarding onboarding is incomplete. Please retry the same mode change.") from error
 
 
 @app.put("/cases/{case_id}/workflow-mode", response_model=CaseRead)
@@ -711,6 +1188,8 @@ def update_case_workflow_mode(
         raise HTTPException(status_code=403, detail="Only the case owner can change how it starts.")
     try:
         metadata = dict(case.metadata_json or {})
+        if metadata.get("onboarding_reset"):
+            raise HTTPException(status_code=409, detail="Finish discarding onboarding before changing its start path.")
         metadata["workflow_mode"] = payload.workflow_mode
         case.metadata_json = metadata
         db.commit()
@@ -909,113 +1388,6 @@ def add_negotiation(case_id: UUID, payload: NegotiationCreate, db: DbSession) ->
     return event
 
 
-@app.post("/cases/{case_id}/documents/render", response_model=RenderResponse, status_code=201)
-def render_case_document(
-    case_id: UUID,
-    db: DbSession,
-    template_file: Annotated[UploadFile, File()],
-    context: Annotated[str, Form()],
-) -> RenderResponse:
-    _require_case(db, case_id)
-    if not (template_file.filename or "").lower().endswith(".docx"):
-        raise HTTPException(status_code=415, detail="Expected a .docx template.")
-    template_bytes = _read_upload(template_file)
-    if len(context.encode("utf-8")) > 64 * 1024:
-        raise HTTPException(status_code=413, detail="Template context exceeds the 64 KiB limit.")
-    try:
-        render_context = json.loads(context)
-    except json.JSONDecodeError as error:
-        raise HTTPException(status_code=422, detail="Template context must be valid JSON.") from error
-    if not isinstance(render_context, dict):
-        raise HTTPException(status_code=422, detail="Template context must be a JSON object.")
-
-    try:
-        docx_bytes = render_template(template_bytes, render_context)
-        pdf_bytes = convert_docx_to_pdf(docx_bytes, settings)
-    except TimeoutError as error:
-        raise HTTPException(status_code=504, detail=str(error)) from error
-    except (ValueError, RuntimeError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-
-    documents, _ = store_artifacts(
-        db,
-        storage,
-        case_id,
-        [
-            Artifact(docx_bytes, "docx", DOCX_MEDIA_TYPE),
-            Artifact(pdf_bytes, "pdf", PDF_MEDIA_TYPE),
-        ],
-    )
-    docx, pdf = documents
-    return RenderResponse(docx=_document_response(docx), pdf=_document_response(pdf))
-
-
-@app.post(
-    "/cases/{case_id}/documents/pdf-to-docx",
-    response_model=ConversionResponse,
-    status_code=201,
-)
-def convert_case_pdf(
-    case_id: UUID,
-    db: DbSession,
-    upload: Annotated[UploadFile, File()],
-) -> ConversionResponse:
-    _require_case(db, case_id)
-    pdf_bytes = _read_upload(upload)
-    if not (upload.filename or "").lower().endswith(".pdf"):
-        raise HTTPException(status_code=415, detail="Expected a .pdf file.")
-    try:
-        docx_bytes = convert_pdf_to_docx(pdf_bytes, settings)
-    except (ValueError, RuntimeError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    extracted = _extract(docx_bytes, "docx")
-    documents, extraction = store_artifacts(
-        db,
-        storage,
-        case_id,
-        [Artifact(docx_bytes, "docx", DOCX_MEDIA_TYPE)],
-        extraction_data=(extracted.text, extracted.page_count),
-    )
-    document = documents[0]
-    if extraction is None:
-        raise RuntimeError("The document extraction was not persisted.")
-    return ConversionResponse(
-        document=_document_response(document),
-        extraction=ExtractionRead.model_validate(extraction),
-    )
-
-
-@app.post(
-    "/cases/{case_id}/documents/extract",
-    response_model=ConversionResponse,
-    status_code=201,
-)
-def extract_case_document(
-    case_id: UUID,
-    db: DbSession,
-    upload: Annotated[UploadFile, File()],
-) -> ConversionResponse:
-    _require_case(db, case_id)
-    extension = "docx" if (upload.filename or "").lower().endswith(".docx") else "pdf"
-    content = _read_upload(upload)
-    extracted = _extract(content, extension)
-    media_type = DOCX_MEDIA_TYPE if extension == "docx" else PDF_MEDIA_TYPE
-    documents, extraction = store_artifacts(
-        db,
-        storage,
-        case_id,
-        [Artifact(content, extension, media_type)],
-        extraction_data=(extracted.text, extracted.page_count),
-    )
-    document = documents[0]
-    if extraction is None:
-        raise RuntimeError("The document extraction was not persisted.")
-    return ConversionResponse(
-        document=_document_response(document),
-        extraction=ExtractionRead.model_validate(extraction),
-    )
-
-
 @app.get("/documents/{document_id}/download")
 def download_document(document_id: UUID, db: DbSession) -> Response:
     try:
@@ -1039,7 +1411,10 @@ def download_document(document_id: UUID, db: DbSession) -> Response:
     return Response(
         content=content,
         media_type=document.media_type,
-        headers={"Content-Disposition": f'attachment; filename="{document.id}.{document.extension}"'},
+        headers={"Content-Disposition": (
+            f"attachment; filename*=UTF-8''{quote(document.original_filename, safe='')}"
+            if document.original_filename else f'attachment; filename="{document.id}.{document.extension}"'
+        )},
     )
 
 
@@ -1058,7 +1433,7 @@ def preview_document(document_id: UUID, db: DbSession) -> Response:
     if document.extension != "pdf":
         raise HTTPException(
             status_code=415,
-            detail="Inline preview is available for PDF documents; use the extracted-text view for DOCX.",
+            detail="Inline preview is available for PDF documents; use the extracted-text view for DOC or DOCX.",
         )
     try:
         content = storage.get(document.object_key)

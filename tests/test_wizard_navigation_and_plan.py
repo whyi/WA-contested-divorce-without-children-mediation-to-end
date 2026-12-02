@@ -23,77 +23,88 @@ def _function_body(name: str) -> str:
 
 
 class WizardBackAndContinueTests(unittest.TestCase):
-    def test_back_opens_the_start_path_choice_instead_of_the_account_page(self) -> None:
-        preparation = _function_body("showPreparation")
-        self.assertIn('backLink.textContent = "Back"', preparation)
-        self.assertNotIn("view=account", preparation)
-        self.assertIn("openStartPathDialog();", PAGE)
-        self.assertIn('id="start-path-dialog"', PAGE)
-        self.assertEqual(PAGE.count('data-path-mode="'), 2)
-        self.assertIn('id="start-path-cancel"', PAGE)
+    def test_start_path_choice_controls_are_removed(self) -> None:
+        self.assertNotIn('id="start-path-dialog"', PAGE)
+        self.assertNotIn('id="start-path-page"', PAGE)
+        self.assertNotIn("function chooseStartPath", PAGE)
 
-    def test_choosing_a_path_updates_the_case_then_opens_that_path(self) -> None:
-        body = _function_body("chooseStartPath")
-
-        self.assertIn("if (mode === preparationMode)", body)
-        self.assertLess(
-            body.index("/workflow-mode"),
-            body.index("window.location.assign("),
-        )
-        self.assertIn('method: "PUT"', body)
-        self.assertIn("startPathStatus.textContent = error instanceof Error", body)
+    def test_guided_entry_creates_or_reuses_a_case_without_mode_reset(self) -> None:
+        body = _function_body("enterGuidedWizard")
+        self.assertIn('workflow_mode: "wizard"', body)
+        self.assertIn("/onboarding/wizard?", body)
+        self.assertNotIn("/onboarding-reset", body)
 
     def test_real_wizard_hides_the_demo_only_asset_overview_link(self) -> None:
         preparation = _function_body("showPreparation")
 
-        self.assertIn('document.getElementById("demo-wizard-back").parentElement.hidden = true', preparation)
+        self.assertNotIn('id="demo-wizard-back"', PAGE)
 
     def test_finish_saves_then_continues_to_the_case_entry(self) -> None:
-        self.assertIn('wizardFinish.textContent = "Save case information";', PAGE)
+        self.assertIn('id="wizard-finish" type="button" aria-describedby="wizard-finish-hint" disabled>Next</button>', PAGE)
         handler = PAGE.split('wizardFinish.addEventListener("click", async () =>', 1)[1].split(
             "wizardClearButton.addEventListener", 1
         )[0]
         self.assertLess(handler.index("await saveWizardDraft()"), handler.index("window.location.assign("))
-        self.assertIn('setWizardSaveStatus("Your case information is saved.")', handler)
+        self.assertIn("/workspace-entry", handler)
         self.assertIn('id="wizard-finish-hint"', PAGE)
+        self.assertIn("if (!canFinishWizard())", handler)
+
+    def test_finish_requires_dates_and_a_named_asset_or_debt(self) -> None:
+        body = _function_body("canFinishWizard")
+        self.assertIn('["marriage", "petition"].every', body)
+        self.assertIn("isValidMilestoneDate", body)
+        self.assertIn("hasWizardAsset()", body)
+        self.assertIn('entry.kind === "asset"', _function_body("hasWizardAsset"))
+        self.assertIn("wizardServerReady", body)
+        self.assertIn("wizardFinish.disabled = !canFinishWizard()", _function_body("refreshWizardReview"))
 
     def test_entry_opens_the_saved_preparation_path(self) -> None:
         entry = _function_body("openActiveCase")
         self.assertNotIn("wizardIntakeComplete", PAGE)
         self.assertIn("window.location.replace", entry)
-        self.assertIn("/onboarding/${item.workflow_mode}?case_id=", entry)
-        self.assertNotIn("openSettlementPlanner", PAGE)
-        self.assertNotIn('id="settlement-edit-intake"', PAGE)
+        self.assertIn("/onboarding/wizard?case_id=", entry)
+        self.assertNotIn("openSettlementPlanner", entry)
+        self.assertIn('id="open-proposal-workspace"', PAGE)
+        self.assertIn("openSettlementPlanner(preparationCaseId || settlementCaseId)", PAGE)
+        self.assertIn('id="settlement-edit-intake"', PAGE)
 
 
 class SignedInHomeTests(unittest.TestCase):
     def test_logo_opens_the_home_page_for_signed_in_users(self) -> None:
-        self.assertIn('id="brand-link" href="/" aria-label="Casework home"', PAGE)
+        self.assertIn('id="brand-link" href="/?view=home" aria-label="Casework home"', PAGE)
         status = _function_body("loadDashboardStatus")
-        self.assertIn('brandLink.href = "/?view=home"', status)
-        self.assertLess(status.index("else if (homeMode)"), status.index("await enterSignedInAccount(account)"))
+        self.assertNotIn("brandLink", PAGE)
+        self.assertLess(status.index("else if (homeMode || pricingPageMode)"), status.index("await enterSignedInAccount(account)"))
         self.assertIn('new URLSearchParams(window.location.search).get("view") === "home"', PAGE)
 
     def test_home_page_leads_signed_in_users_to_their_case(self) -> None:
         body = _function_body("showSignedInHome")
 
         self.assertIn("showPublicPage();", body)
-        for control in ('"account-entry"', '"hero-primary-action"', '"closing-account-cta"'):
+        for control in ('"hero-primary-action"', '"closing-account-cta"'):
             self.assertIn(control, body)
-        self.assertIn('link.href = "/"', body)
+        self.assertIn('id="your-case-entry" href="/?view=case"', PAGE)
+        self.assertIn('document.getElementById("your-case-entry").hidden = false', _function_body("showSignedInNavigation"))
+        self.assertIn('link.href = "/?view=case"', body)
         self.assertIn('document.getElementById("account").hidden = true', body)
         self.assertIn("accountToolsLink.hidden = false", body)
+        final_circle = _function_body("openFinalCaseCircle")
+        self.assertIn('settlementApi("/api/v1/closed-cases")', final_circle)
+        self.assertIn("latestSavedAttemptOrdinal(saved)", final_circle)
+        self.assertIn('target.searchParams.set("view", "closed")', final_circle)
+        self.assertNotIn("showAccountTools", final_circle)
 
 
 class AccountPlanCardTests(unittest.TestCase):
-    def test_plan_card_is_a_labelled_region_in_the_account_area(self) -> None:
+    def test_plan_is_a_labelled_row_inside_account_information(self) -> None:
         match = re.search(
-            r'<section class="account-tools" id="account-tools".*?<section class="plan-card" id="plan-card" aria-labelledby="plan-name">(.*?)</section>\s*<section class="closed-cases"',
+            r'<section class="account-profile" id="account-profile".*?<div id="plan-card">\s*<dt>Your plan</dt>(.*?)</dd>\s*</div>',
             PAGE,
             re.S,
         )
         self.assertIsNotNone(match)
         card = match.group(1)
+        self.assertNotIn('<section class="plan-card"', PAGE)
         self.assertIn('id="plan-name"', card)
         self.assertRegex(card, r'id="plan-summary" role="status" aria-live="polite"')
         self.assertRegex(card, r'id="plan-action"[^>]*aria-expanded="false" aria-controls="plan-packages" hidden>Upgrade</button>')
@@ -103,9 +114,9 @@ class AccountPlanCardTests(unittest.TestCase):
 
         self.assertIn("/api/billing/account/entitlement", body)
         self.assertIn("/api/billing/packages", body)
-        self.assertIn('entitlement.status === "paid"', body)
-        self.assertIn('"Paid plan" : "Free plan"', body)
-        self.assertIn('"Buy more credits" : "Upgrade"', body)
+        self.assertIn("entitlement.plan", body)
+        self.assertIn('free:"Free", essential:"Essential", pro:"Pro"', body)
+        self.assertIn('planAction.textContent = "Buy credits"', body)
         lowered = PAGE.casefold()
         self.assertNotIn("downgrade-to-free", lowered)
         self.assertNotIn("switch to free", lowered)

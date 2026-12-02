@@ -11,8 +11,8 @@ from app.models import Case, Document, DocumentCreditLedgerEntry
 
 logger = logging.getLogger(__name__)
 
-MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
-FREE_ATTACHMENT_LIMIT = 5
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+FREE_ATTACHMENT_LIMIT = 20
 PAID_ATTACHMENT_LIMIT = 100
 
 

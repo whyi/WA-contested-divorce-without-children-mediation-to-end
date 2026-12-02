@@ -217,9 +217,24 @@ class PermanentDeletionTests(unittest.TestCase):
         self.assertEqual(pending.exception.status_code, 410)
 
     def test_material_deletion_removes_source_and_derived_data_and_leaves_tombstone(self) -> None:
+        self.case.wizard_intake_json = {
+            "filed": "yes", "role": "respondent", "petition_document_id": str(self.document.id),
+            "finances": [{"id": "finance-1", "description": "User-reviewed home", "amount": "125.50",
+                          "source_document_id": str(self.document.id), "source_filename": "source.pdf", "analysis_key": str(uuid4())}],
+        }
+        self.db.commit()
         deleted = delete_document_scope(self.db, self.owner, self.case.id, self.document.id, self.storage)
 
         self.assertTrue(deleted)
+        self.assertIsNone(self.case.wizard_intake_json["petition_document_id"])
+        self.assertEqual(self.case.wizard_intake_json["role"], "respondent")
+        self.assertEqual(self.case.wizard_intake_revision, 1)
+        finance = self.case.wizard_intake_json["finances"][0]
+        self.assertIsNone(finance["source_document_id"])
+        self.assertIsNone(finance["analysis_key"])
+        self.assertEqual(finance["source_filename"], "")
+        self.assertEqual(finance["description"], "User-reviewed home")
+        self.assertEqual(finance["amount"], "125.50")
         self.assertIsNone(self.db.get(Document, self.document.id))
         self.assertEqual(self.db.scalar(select(DocumentExtraction.id)), None)
         tombstone = self.db.scalar(

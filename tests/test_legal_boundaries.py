@@ -67,9 +67,9 @@ def _sample_result():
 class LegalBoundaryDisclosureTests(unittest.TestCase):
     def test_marketing_and_onboarding_disclosures_are_explicitly_proposed(self) -> None:
         marketing_start = PAGE.index('class="homepage-expectations"')
-        onboarding_start = PAGE.index('id="case-create-dialog"')
-        marketing = PAGE[marketing_start:onboarding_start]
-        onboarding_end = PAGE.index("</dialog>", onboarding_start)
+        onboarding_start = PAGE.index('id="wizard-demo"')
+        marketing = PAGE[marketing_start:]
+        onboarding_end = PAGE.index('<fieldset class="demo-flow-panel"', onboarding_start)
         onboarding = PAGE[onboarding_start:onboarding_end]
 
         for surface in (marketing, onboarding):
@@ -78,18 +78,17 @@ class LegalBoundaryDisclosureTests(unittest.TestCase):
             self.assertIn("cannot guarantee correctness, fairness, acceptance", surface.lower())
             self.assertIn("provide it to your mediator", surface.lower())
             self.assertIn("downloading is not delivery", surface.lower())
-            self.assertIn("does not automatically deliver", surface.lower())
+            self.assertIn("does not automatically deliver proposals", surface.lower())
 
     def test_ai_calculations_comparison_and_finalization_are_bounded(self) -> None:
-        analysis_start = PAGE.index('id="analysis-controls"')
-        analysis_end = PAGE.index('id="proposal-review"', analysis_start)
-        analysis = PAGE[analysis_start:analysis_end]
-        self.assertIn("may be incomplete or incorrect", analysis)
-        self.assertIn("not verified facts or legal advice", analysis)
+        self.assertNotIn('id="analysis-controls"', PAGE)
+        self.assertIn("no ai analysis starts automatically before explicit consent", PAGE.lower())
 
-        self.assertNotIn('id="settlement-offer-comparison"', PAGE)
-        self.assertNotIn('id="settlement-finalize-note"', PAGE)
-        self.assertIn("not legal characterizations, advice, or AI-ranked recommendations", PAGE)
+        self.assertIn('id="settlement-offer-comparison"', PAGE)
+        self.assertIn('id="settlement-finalize-note"', PAGE)
+        self.assertIn("not a legal characterization, advice, or an AI-ranked recommendation", PAGE)
+        self.assertIn("Local calculations and manual scenario selection do not require AI consent.", PAGE)
+        self.assertIn("the product does not deliver proposal documents", PAGE.lower())
 
     def test_completion_guidance_does_not_imply_legal_resolution_or_delivery(self) -> None:
         accepted_start = PAGE.index('id="settlement-completion-page"')

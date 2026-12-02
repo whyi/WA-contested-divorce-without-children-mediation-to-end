@@ -42,6 +42,15 @@ def _draft(**overrides) -> WizardIntakeDraft:
 
 
 class WizardAttemptMappingTests(unittest.TestCase):
+    def test_linked_notes_name_the_correct_asset_or_debt_in_proposal_terms(self) -> None:
+        draft = _draft(
+            issues=[{"id":"issue", "finance_id":"a1", "outcome":"Keep it"}],
+            agreements=[{"id":"agreement", "finance_id":"d1", "summary":"Pay it off"}],
+        )
+        plan = plan_attempt(CASE_ID, draft, SAVED_ON, 1)
+        self.assertIn("Family home: Keep it", plan.proposal_terms[0])
+        self.assertIn("Home loan: Pay it off", plan.proposal_terms[1])
+
     def test_entered_amounts_become_exact_cents_for_each_asset_and_debt(self) -> None:
         plan = plan_attempt(CASE_ID, _draft(), SAVED_ON, wizard_revision=3)
 

@@ -27,17 +27,15 @@ class DirectEntryAfterSignInTests(unittest.TestCase):
         for forbidden in ("Your case workspace", "dashboard-header", "dashboard-title", "dashboard-intro"):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, PAGE)
-        self.assertIn('id="demo-workspace-header" hidden', PAGE)
-        self.assertIn('id="demo-workspace-title">Demo case</h1>', PAGE)
-        self.assertIn('document.getElementById("demo-workspace-title").textContent = demoCaseData?.title', PAGE)
-        self.assertIn('"/onboarding/upload": "upload"', PAGE)
-        self.assertIn('id="materials-workflow"', PAGE)
+        self.assertNotIn('id="materials-workflow"', PAGE)
+        self.assertNotIn('type="file"', PAGE)
 
     def test_ci_requires_executable_chromium_entry_regressions(self) -> None:
         root = Path(__file__).parents[1]
         workflow = (root / ".github/workflows/test.yml").read_text(encoding="utf-8")
         browser_job = workflow.split("  entry-regressions:", 1)[1].split("  test:", 1)[0]
         self.assertIn("runs-on: ubuntu-24.04", browser_job)
+        self.assertIn("timeout-minutes: 15", browser_job)
         self.assertIn("run: npm ci", browser_job)
         self.assertIn("run: npx playwright install --with-deps chromium", browser_job)
         self.assertIn("run: npm run entry", browser_job)
@@ -65,8 +63,7 @@ class DirectEntryAfterSignInTests(unittest.TestCase):
         order = [
             body.index("accountToolsMode"),
             body.index("openActiveCase(account.cases[0])"),
-            body.index("await loadClosedCases() > 0"),
-            body.rindex("showNewCaseStart()"),
+            body.rindex("await openFinalCaseCircle(account)"),
         ]
         self.assertEqual(order, sorted(order))
         self.assertIn("account.active_case_count > 0", body)
@@ -74,28 +71,15 @@ class DirectEntryAfterSignInTests(unittest.TestCase):
 
     def test_active_case_opens_its_saved_preparation_path(self) -> None:
         body = _function_body("openActiveCase")
-
-        self.assertIn("window.location.replace", body)
-        self.assertNotIn("wizardIntakeComplete", body)
-        self.assertNotIn("wizard-intake", body)
-        self.assertIn("/onboarding/${item.workflow_mode}?case_id=", body)
+        self.assertIn("/onboarding/wizard?case_id=", body)
         self.assertNotIn("openSettlementPlanner", body)
-        self.assertIn("startPathDialog.showModal()", body)
 
     def test_new_case_choice_opens_immediately_and_leaves_a_start_action(self) -> None:
         body = _function_body("showNewCaseStart")
-
-        self.assertIn("newCaseEntry.hidden = false", body)
-        self.assertIn("openCaseCreationDialog()", body)
-        self.assertRegex(
-            PAGE,
-            re.compile(
-                r'<section class="new-case-entry" id="new-case-entry"[^>]*hidden>.*?'
-                r'id="new-case-start"[^>]*>Start a new case</button>',
-                re.S,
-            ),
-        )
-        self.assertIn('newCaseStart.addEventListener("click", openCaseCreationDialog)', PAGE)
+        self.assertIn('window.location.replace("/onboarding/wizard")', body)
+        self.assertNotIn('id="case-create-dialog"', PAGE)
+        self.assertNotIn('id="case-create-page"', PAGE)
+        self.assertIn('newCaseStart.addEventListener("click", showNewCaseStart)', PAGE)
 
     def test_dashboard_status_routes_through_direct_entry_without_workspace_markup(self) -> None:
         body = _function_body("loadDashboardStatus")
@@ -107,7 +91,7 @@ class DirectEntryAfterSignInTests(unittest.TestCase):
     def test_account_tools_are_reachable_without_redirecting(self) -> None:
         self.assertRegex(
             PAGE,
-            r'<a class="nav-cta account-tools-link" id="account-tools-link" href="/\?view=account" hidden>Account</a>',
+            r'<a class="nav-cta account-tools-link(?: [^"]*)?" id="account-tools-link" href="/\?view=account" hidden>Account</a>',
         )
         self.assertIn('new URLSearchParams(window.location.search).get("view") === "account"', PAGE)
         section = re.search(
@@ -117,14 +101,17 @@ class DirectEntryAfterSignInTests(unittest.TestCase):
         )
         self.assertIsNotNone(section)
         self.assertIn('id="closed-cases"', section.group(1))
-        self.assertIn('id="account-permanent-deletion"', section.group(1))
+        self.assertIn('id="account-delete-open"', section.group(1))
+        self.assertIn(">Permanently delete my account</button>", section.group(1))
+        self.assertNotIn('id="account-permanent-deletion"', section.group(1))
         existing = PAGE[PAGE.index('id="existing-cases"') :]
-        self.assertIn('id="case-create-dialog"', existing)
+        self.assertNotIn('id="case-create-page"', existing)
+        self.assertNotIn('id="case-create-dialog"', existing)
         self.assertNotIn('id="settlement-planner"', existing)
         self.assertNotIn('id="closed-cases"', existing)
 
     def test_return_wording_no_longer_refers_to_a_case_list(self) -> None:
-        self.assertIn('wizardFinish.textContent = "Save case information";', PAGE)
+        self.assertIn('id="wizard-finish" type="button" aria-describedby="wizard-finish-hint" disabled>Next</button>', PAGE)
         self.assertNotIn("return to cases", PAGE)
         self.assertNotIn("Return to your cases", PAGE)
 

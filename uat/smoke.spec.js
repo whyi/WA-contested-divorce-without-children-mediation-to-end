@@ -45,24 +45,21 @@ test("SMOKE-04", async ({ page }) => {
   expect(response.status()).toBe(200);
   await expect(page).toHaveTitle(/Casework/);
   await page.locator("#login-entry").click();
-  await expect(page.locator("#login-form")).toBeVisible();
-  await expect(page.locator("#login-email")).toBeEditable();
-  await expect(page.locator("#login-password")).toHaveAttribute("type", "password");
-  await expect(page.locator("#login-form button[type=submit]")).toBeEnabled();
+  await expect(page.locator("#auth-entry-content")).toBeVisible();
+  await expect(page.locator("#email-entry-form")).toBeVisible();
+  await expect(page.locator("#entry-email")).toBeEditable();
+  await expect(page.locator("#email-entry-form button[type=submit]")).toBeEnabled();
+  await page.locator("#entry-email").fill("smoke@example.invalid");
+  await expect(page.locator("#login-form")).toBeHidden();
 });
 
-for (const [id, source, entry] of [
-  ["SMOKE-05", "demo1", "#demo1-entry"],
-  ["SMOKE-06", "demo2", "#demo2-entry"],
-]) {
-  test(id, async ({ page }) => {
-    await page.goto("/");
-    await page.locator(entry).click();
-    await expect(page).toHaveURL(`${approvedOrigin}/demo/start?source=${source}`);
-    await expect(page.locator("#demo-case-choice-dialog")).toBeVisible();
-    await expect(page.locator("#demo-case-documents-link")).toBeVisible();
-    await expect(page.locator("#demo-case-wizard-link")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Active cases", exact: true })).toBeHidden();
-    await expect(page.getByRole("heading", { name: "Your case workspace", exact: true })).toBeHidden();
-  });
-}
+test("SMOKE-05", async ({ page }) => {
+  await page.goto("/demo/start?source=demo1");
+  await expect(page).toHaveURL(/\/demo\/wizard\?source=demo1&demo_case_id=/);
+  await expect(page.locator("#wizard-demo")).toBeVisible();
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
+});
+
+test("SMOKE-06", async ({ request }) => {
+  expect((await request.get("/demo/start?source=demo2")).status()).toBe(404);
+});

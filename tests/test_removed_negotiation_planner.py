@@ -40,13 +40,13 @@ class RemovedNegotiationPlannerTests(unittest.TestCase):
         entry = PAGE.split("async function openActiveCase(item)", 1)[1].split(
             "\n        function showAccountTools()", 1
         )[0]
-        self.assertIn("/onboarding/${item.workflow_mode}", entry)
+        self.assertIn("/onboarding/wizard?case_id=", entry)
         self.assertNotIn("openSettlementPlanner(item.id)", entry)
         self.assertIn('id="open-proposal-workspace"', PAGE)
         self.assertIn("openSettlementPlanner(preparationCaseId || settlementCaseId)", PAGE)
         self.assertIn("/settlement-planning", PAGE)
         self.assertIn("credentials: \"same-origin\"", PAGE)
-        self.assertIn("The product does not deliver proposal documents", PAGE)
+        self.assertIn("The product does not automatically deliver proposals", PAGE)
         self.assertNotIn("optional external transfer", PAGE)
 
     def test_case_actions_exist_once_inside_account_not_the_deleted_page(self) -> None:
@@ -56,41 +56,34 @@ class RemovedNegotiationPlannerTests(unittest.TestCase):
             'id="new-case-entry"', 1
         )[0]
         for element_id in (
-            "settlement-case-export",
-            "settlement-case-close",
-            "settlement-case-delete",
-            "settlement-case-action-status",
+            "account-active-case-list",
+            "account-active-case-status",
         ):
             self.assertEqual(markup.ids.count(element_id), 1)
             self.assertIn(f'id="{element_id}"', account)
+        self.assertIn('close.id = "settlement-case-close"', PAGE)
+        self.assertNotIn("settlement-case-delete", PAGE)
 
-    def test_saved_case_information_and_real_document_controls_remain(self) -> None:
+    def test_saved_case_information_and_manual_controls_remain(self) -> None:
         for element_id in (
-            "materials-workflow",
-            "materials-file-input",
             "wizard-demo",
             "wizard-finish",
             "existing-offer-panel",
-            "existing-offer-toggle",
         ):
             self.assertIn(f'id="{element_id}"', PAGE)
-        self.assertIn('wizardFinish.textContent = "Save case information"', PAGE)
-        self.assertIn("Your case information is saved.", PAGE)
-        self.assertIn("Your offer choice is saved.", PAGE)
-        self.assertIn("startPathDialog.showModal()", PAGE)
+        self.assertIn('id="wizard-finish" type="button" aria-describedby="wizard-finish-hint" disabled>Next</button>', PAGE)
+        self.assertIn("/workspace-entry", PAGE)
+        self.assertNotIn('type="file"', PAGE)
 
-    def test_demo_and_existing_completion_features_remain_independent(self) -> None:
+    def test_existing_completion_features_remain_available(self) -> None:
         for element_id in (
-            "asset-analysis-view",
             "settlement-scenario-results",
-            "settlement-demo-docx-download",
-            "settlement-demo-response-preview",
             "settlement-completion-page",
-            "settlement-response-accepted-file",
         ):
             self.assertIn(f'id="{element_id}"', PAGE)
-        self.assertIn("/offer-response/attachments/accepted_offer", PAGE)
+        self.assertNotIn("/offer-response/attachments/accepted_offer", PAGE)
         self.assertIn('response.outcome !== "accepted" || !response.sent_confirmed', PAGE)
+        self.assertIn('id="settlement-completion-close-case"', PAGE)
         self.assertIn("/offer-response/complete", PAGE)
 
 

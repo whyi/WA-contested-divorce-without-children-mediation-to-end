@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.attempt_credits import (
     PACKAGE_CATALOG,
     PACKAGE_SIZES,
+    account_attempt_limit,
     grant_package_credits,
     package_size_for_price,
 )
@@ -59,6 +60,8 @@ class AttemptCreditPackagesRead(BaseModel):
 
 class AccountEntitlementRead(BaseModel):
     status: Literal["free", "paid"]
+    plan: Literal["free", "essential", "pro"]
+    attempt_limit: int
 
 
 class PackagePurchaseRead(BaseModel):
@@ -214,7 +217,9 @@ def read_account_entitlement(
     db: Annotated[Session, Depends(get_db)],
 ) -> AccountEntitlementRead:
     return AccountEntitlementRead(
-        status="paid" if _has_verified_package_purchase(db, user.id) else "free"
+        status="paid" if _has_verified_package_purchase(db, user.id) else "free",
+        plan=user.attempt_plan,
+        attempt_limit=account_attempt_limit(user),
     )
 
 

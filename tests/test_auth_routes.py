@@ -10,8 +10,11 @@ import pyotp
 from starlette.requests import Request
 
 from app.database import get_db
+from app.auth import hash_token
 from app.auth_routes import (
+    CONSENT_VERSION,
     EmailRequest,
+    GoogleLinkRequest,
     LoginRequest,
     PasskeyAuthenticationOptionsRequest,
     PasswordResetRequest,
@@ -24,6 +27,7 @@ from app.auth_routes import (
     _verify_totp,
     forgot_password,
     google_oidc_callback,
+    google_oidc_link_start,
     login,
     passkey_authentication_options,
     refresh,
@@ -39,6 +43,63 @@ from app.main import app
 
 
 class AuthenticationRouteTests(unittest.TestCase):
+    def test_google_link_supports_json_and_preserves_redirect(self) -> None:
+        settings = Settings(
+            google_client_id="synthetic-client",
+            google_client_secret="synthetic-secret",
+            auth_public_base_url="https://casework.example",
+        )
+        user = SimpleNamespace(id=uuid4(), password_hash="synthetic-hash", mfa_enabled=False)
+        for accept in [b"application/json", b"text/html"]:
+            with self.subTest(accept=accept):
+                db = Mock()
+                with (
+                    patch("app.auth_routes.get_settings", return_value=settings),
+                    patch("app.auth_routes._rate_limit"),
+                    patch("app.auth_routes.verify_password", return_value=True),
+                ):
+                    result = google_oidc_link_start(
+                        GoogleLinkRequest(password="synthetic-password"),
+                        self.request("POST", "/api/auth/oidc/google/link/start", [(b"accept", accept)]),
+                        user, db,
+                    )
+                db.commit.assert_called_once()
+                challenge = db.add.call_args.args[0]
+                self.assertEqual(challenge.user_id, user.id)
+                self.assertEqual(challenge.purpose, "google_oidc_link")
+                if isinstance(result, dict):
+                    self.assertEqual(accept, b"application/json")
+                    url = result["authorization_url"]
+                else:
+                    self.assertEqual(result.status_code, 302)
+                    url = result.headers["location"]
+                self.assertTrue(url.startswith("https://accounts.google.com/"))
+                self.assertIn("code_challenge_method=S256", url)
+                self.assertNotIn("synthetic-secret", url)
+                self.assertNotIn("synthetic-password", url)
+
+    def test_google_link_rejects_bad_password_and_missing_mfa(self) -> None:
+        settings = Settings(google_client_id="client", google_client_secret="secret")
+        for valid_password, mfa in [(False, False), (True, True)]:
+            with self.subTest(valid_password=valid_password, mfa=mfa):
+                db = Mock()
+                db.scalar.return_value = None
+                user = SimpleNamespace(id=uuid4(), password_hash="hash", mfa_enabled=mfa)
+                with (
+                    patch("app.auth_routes.get_settings", return_value=settings),
+                    patch("app.auth_routes._rate_limit"),
+                    patch("app.auth_routes.verify_password", return_value=valid_password),
+                    self.assertRaises(HTTPException) as raised,
+                ):
+                    google_oidc_link_start(
+                        GoogleLinkRequest(password="synthetic"),
+                        self.request("POST", "/api/auth/oidc/google/link/start"),
+                        user, db,
+                    )
+                self.assertEqual(raised.exception.status_code, 401)
+                db.add.assert_not_called()
+                db.commit.assert_not_called()
+
     @staticmethod
     def owner_beta_settings() -> Settings:
         return Settings(
@@ -81,17 +142,19 @@ class AuthenticationRouteTests(unittest.TestCase):
             patch("app.auth_routes._rate_limit"),
             patch("app.auth_routes.validate_password"),
             patch("app.auth_routes._send_security_email") as send_email,
+            self.assertRaises(HTTPException) as raised,
         ):
-            result = signup(
-                SignupRequest(email="other@example.com", password="valid-password"),
+            signup(
+                SignupRequest(
+                    email="other@example.com", password="valid-password", first_name="Test", last_name="User",
+                    challenge_id=uuid4(), verification_token="fictional-verification-proof", terms_accepted=True,
+                ),
                 request,
+                Response(),
                 db,
             )
 
-        self.assertEqual(
-            result,
-            {"message": "If signup can be completed, verification instructions will be sent."},
-        )
+        self.assertEqual(raised.exception.status_code, 403)
         db.scalar.assert_not_called()
         db.add.assert_not_called()
         db.commit.assert_not_called()
@@ -279,7 +342,11 @@ class AuthenticationRouteTests(unittest.TestCase):
         challenge = SimpleNamespace(
             purpose="google_oidc",
             expires_at=datetime.now(UTC) + timedelta(minutes=5),
-            context={"verifier": "test-verifier", "nonce": "test-nonce"},
+            context={
+                "verifier": "test-verifier", "nonce": "test-nonce",
+                "consent_version": CONSENT_VERSION,
+                "browser_binding": hash_token("fictional-browser-binding"),
+            },
             consumed_at=None,
             user_id=None,
         )
@@ -312,7 +379,7 @@ class AuthenticationRouteTests(unittest.TestCase):
         ):
             with self.assertRaises(HTTPException) as raised:
                 google_oidc_callback(
-                    self.request("GET", "/api/auth/oidc/google/callback"),
+                    self.request("GET", "/api/auth/oidc/google/callback", [(b"cookie", b"auth_google_consent=fictional-browser-binding")]),
                     Response(),
                     db,
                     state="test-state",
@@ -448,6 +515,7 @@ class AuthenticationRouteTests(unittest.TestCase):
             "/api/auth/verify-email",
             "/api/auth/verify-email/resend",
             "/api/auth/login",
+            "/api/auth/account",
             "/api/auth/refresh",
             "/api/auth/logout",
             "/api/auth/password/forgot",
@@ -559,7 +627,6 @@ class AuthenticationRouteTests(unittest.TestCase):
     def test_authentication_routes_fail_closed_when_disabled(self) -> None:
         disabled = Settings(
             auth_enabled=False,
-            demo_mode_enabled=False,
             auth_jwt_secret=None,
         )
         with patch("app.auth_routes.get_settings", return_value=disabled):
@@ -573,14 +640,13 @@ class AuthenticationRouteTests(unittest.TestCase):
     def test_google_provider_is_reported_unavailable_when_auth_is_disabled(self) -> None:
         disabled = Settings(
             auth_enabled=False,
-            demo_mode_enabled=False,
             auth_jwt_secret=None,
         )
         with patch("app.auth_routes.get_settings", return_value=disabled):
             response = TestClient(app).get("/api/auth/providers")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"google": False, "demo": False})
+        self.assertEqual(response.json(), {"google": False})
 
     def test_google_provider_is_reported_available_when_fully_configured(self) -> None:
         settings = Settings(
@@ -593,7 +659,75 @@ class AuthenticationRouteTests(unittest.TestCase):
             response = TestClient(app).get("/api/auth/providers")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"google": True, "demo": False})
+        self.assertEqual(response.json(), {"google": True})
+
+    def test_logout_http_response_revokes_session_and_clears_cookies(self) -> None:
+        settings = Settings(
+            auth_enabled=True,
+            auth_jwt_secret="secure-test-signing-secret-that-is-long-enough",
+        )
+        session = SimpleNamespace(user_id=uuid4(), revoked_at=None, revoke_reason=None)
+        db = Mock()
+        db.get.return_value = session
+        original_db_override = app.dependency_overrides.get(get_db)
+        app.dependency_overrides[get_db] = lambda: db
+
+        try:
+            with (
+                patch("app.auth_routes.get_settings", return_value=settings),
+                patch("app.auth_routes.verify_token", return_value={"sid": str(uuid4())}),
+                patch("app.auth_routes._audit"),
+            ):
+                client = TestClient(app)
+                csrf_rejected = client.post(
+                    "/api/auth/logout",
+                    headers={
+                        "Cookie": "auth_csrf=csrf-token",
+                        "X-CSRF-Token": "invalid-token",
+                    },
+                )
+                response = client.post(
+                    "/api/auth/logout",
+                    headers={
+                        "Cookie": "auth_csrf=csrf-token; auth_refresh=refresh-token",
+                        "X-CSRF-Token": "csrf-token",
+                    },
+                )
+                with patch(
+                    "app.auth_routes.verify_token",
+                    side_effect=ValueError("invalid refresh token"),
+                ):
+                    invalid_session = client.post(
+                        "/api/auth/logout",
+                        headers={
+                            "Cookie": "auth_csrf=csrf-token; auth_refresh=invalid-refresh-token",
+                            "X-CSRF-Token": "csrf-token",
+                        },
+                    )
+        finally:
+            if original_db_override is None:
+                app.dependency_overrides.pop(get_db, None)
+            else:
+                app.dependency_overrides[get_db] = original_db_override
+
+        self.assertEqual(csrf_rejected.status_code, 204)
+        self.assertEqual(len(csrf_rejected.headers.get_list("set-cookie")), 3)
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response.content, b"")
+        self.assertEqual(session.revoke_reason, "logout")
+        self.assertIsNotNone(session.revoked_at)
+        db.commit.assert_called_once_with()
+        cookies = response.headers.get_list("set-cookie")
+        self.assertEqual(len(cookies), 3)
+        self.assertTrue(all("Max-Age=0" in cookie for cookie in cookies))
+        self.assertCountEqual(
+            [cookie.split("=", 1)[0] for cookie in cookies],
+            ["auth_access", "auth_refresh", "auth_csrf"],
+        )
+        self.assertEqual(invalid_session.status_code, 204)
+        self.assertEqual(invalid_session.content, b"")
+        self.assertEqual(len(invalid_session.headers.get_list("set-cookie")), 3)
+        db.rollback.assert_called_once_with()
 
     def test_google_callback_redirects_without_returning_auth_tokens(self) -> None:
         settings = Settings(
@@ -605,7 +739,11 @@ class AuthenticationRouteTests(unittest.TestCase):
         challenge = SimpleNamespace(
             purpose="google_oidc",
             expires_at=datetime.now(UTC) + timedelta(minutes=5),
-            context={"verifier": "test-verifier", "nonce": "test-nonce"},
+            context={
+                "verifier": "test-verifier", "nonce": "test-nonce",
+                "consent_version": CONSENT_VERSION,
+                "browser_binding": hash_token("fictional-browser-binding"),
+            },
             consumed_at=None,
             user_id=None,
         )
@@ -661,6 +799,7 @@ class AuthenticationRouteTests(unittest.TestCase):
                 response = TestClient(app).get(
                     "/api/auth/oidc/google/callback",
                     params={"state": "test-state", "code": "authorization-code"},
+                    headers={"Cookie": "auth_google_consent=fictional-browser-binding"},
                     follow_redirects=False,
                 )
         finally:
@@ -678,91 +817,6 @@ class AuthenticationRouteTests(unittest.TestCase):
         self.assertIn("auth_refresh=", response.headers["set-cookie"])
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.headers["referrer-policy"], "no-referrer")
-
-    def test_demo_provider_is_reported_available_only_in_demo_mode(self) -> None:
-        settings = Settings(
-            auth_enabled=True,
-            auth_jwt_secret="local-demo-signing-key-that-is-long-enough",
-            demo_mode_enabled=True,
-        )
-        with patch("app.auth_routes.get_settings", return_value=settings):
-            response = TestClient(app).get("/api/auth/providers")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"google": False, "demo": True})
-
-    def test_demo_login_accepts_demo_credentials_only_when_demo_mode_is_enabled(self) -> None:
-        settings = Settings(
-            auth_enabled=True,
-            auth_jwt_secret="local-demo-signing-key-that-is-long-enough",
-            demo_mode_enabled=True,
-        )
-        user = Mock(status="active", password_hash="hashed-demo", mfa_enabled=False)
-        db = Mock()
-        db.scalar.return_value = user
-        request = Request(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/api/auth/login",
-                "headers": [],
-                "client": ("127.0.0.1", 12345),
-            }
-        )
-        response = Response()
-
-        with (
-            patch("app.auth_routes.get_settings", return_value=settings),
-            patch("app.auth_routes._rate_limit"),
-            patch("app.auth_routes.verify_demo_password", return_value=True) as verify_demo,
-            patch("app.auth_routes.verify_password") as verify_password,
-            patch("app.auth_routes._finish_login", return_value={"session_id": "demo-session"}),
-        ):
-            result = login(
-                LoginRequest(email="demo", password="demo"),
-                request,
-                response,
-                db,
-            )
-
-        self.assertEqual(result, {"session_id": "demo-session"})
-        verify_demo.assert_called_once_with("demo", "hashed-demo")
-        verify_password.assert_not_called()
-
-    def test_demo_login_rejects_an_incorrect_password(self) -> None:
-        settings = Settings(
-            auth_enabled=True,
-            auth_jwt_secret="local-demo-signing-key-that-is-long-enough",
-            demo_mode_enabled=True,
-        )
-        user = Mock(status="active", password_hash="hashed-demo", mfa_enabled=False)
-        db = Mock()
-        db.scalar.return_value = user
-        request = Request(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/api/auth/login",
-                "headers": [],
-                "client": ("127.0.0.1", 12345),
-            }
-        )
-
-        with (
-            patch("app.auth_routes.get_settings", return_value=settings),
-            patch("app.auth_routes._rate_limit"),
-            patch("app.auth_routes.verify_demo_password", return_value=False),
-            self.assertRaises(HTTPException) as raised,
-        ):
-            login(
-                LoginRequest(email="demo", password="wrong"),
-                request,
-                Response(),
-                db,
-            )
-
-        self.assertEqual(raised.exception.status_code, 401)
-        self.assertEqual(raised.exception.detail, "Invalid email or password.")
 
     def test_mfa_challenge_is_sent_in_the_request_body_not_the_url(self) -> None:
         operation = app.openapi()["paths"]["/api/auth/mfa/totp/verify"]["post"]

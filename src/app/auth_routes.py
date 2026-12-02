@@ -6,8 +6,8 @@ import secrets
 import smtplib
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
-from typing import Annotated, TypeAlias
-from urllib.parse import urlencode
+from typing import Annotated, Literal, TypeAlias
+from urllib.parse import urlencode, urlparse
 from uuid import UUID, uuid4
 
 import httpx
@@ -39,7 +39,6 @@ from app.auth import (
     hash_password,
     hash_token,
     normalize_email,
-    normalize_email,
     random_token,
     validate_password,
     verify_password,
@@ -47,7 +46,6 @@ from app.auth import (
 )
 from app.config import Settings, get_settings
 from app.database import get_db
-from app.demo import DEMO_USERNAME, verify_demo_password
 from app.models import (
     AuthAuditEvent,
     AuthChallenge,
@@ -72,11 +70,29 @@ _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _REFRESH_COOKIE = "auth_refresh"
 _ACCESS_COOKIE = "auth_access"
 _CSRF_COOKIE = "auth_csrf"
+_GOOGLE_CONSENT_COOKIE = "auth_google_consent"
+CONSENT_VERSION = "2026-11-09"
 
 
 class SignupRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=1024)
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str = Field(min_length=1, max_length=100)
+    challenge_id: UUID
+    verification_token: str = Field(min_length=20, max_length=256)
+    terms_accepted: Literal[True]
+
+
+class SignupVerificationRequest(BaseModel):
+    email: EmailStr
+    challenge_id: UUID
+    token: str = Field(min_length=20, max_length=256)
+
+
+class ConsentRequest(BaseModel):
+    terms_accepted: Literal[True]
+
 
 
 class EmailTokenRequest(BaseModel):
@@ -90,6 +106,12 @@ class EmailRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(min_length=1, max_length=320)
     password: str = Field(min_length=1, max_length=1024)
+
+
+class AccountProfileRead(BaseModel):
+    email: str
+    first_name: str | None
+    last_name: str | None
 
 
 class PasswordResetRequest(BaseModel):
@@ -457,52 +479,134 @@ def require_current_user(request: Request, db: DbSession) -> User:
     return _current_user(request, db)
 
 
-@router.post("/signup", status_code=202)
-def signup(payload: SignupRequest, request: Request, db: DbSession) -> dict[str, str]:
+@router.get("/account", response_model=AccountProfileRead)
+def read_account_profile(
+    response: Response,
+    user: Annotated[User, Depends(require_current_user)],
+) -> AccountProfileRead:
+    response.headers["Cache-Control"] = "no-store"
+    return AccountProfileRead(
+        email=user.email,
+        first_name=user.first_name,
+        last_name=user.last_name,
+    )
+
+
+def _login_email(value: str) -> str:
+    email = value.strip().casefold()
+    if (
+        email == "essential-test@localhost.invalid"
+        and urlparse(get_settings().database_url).hostname == "local-test-db"
+    ):
+        return email
+    return normalize_email(email)
+
+
+@router.post("/signup/email/start", status_code=202)
+def start_signup_verification(payload: EmailRequest, request: Request, db: DbSession) -> dict:
     _require_email_config()
     email = normalize_email(str(payload.email))
+    _rate_limit(db, request, "signup-email", email)
+    if not _owner_beta_allows(email):
+        raise HTTPException(status_code=403, detail="Registration is not available for this email.")
+    token = random_token()
+    record = AuthChallenge(
+        id=uuid4(),
+        purpose="signup_email",
+        challenge=hash_token(token),
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        context={"email": email},
+    )
+    db.add(record)
+    try:
+        db.flush()
+        _send_security_email(
+            email, "Verify your Casework email",
+            f"Your one-time verification token is: {token}\n\nIt expires in 5 minutes. "
+            "If you did not request this, ignore this email. No account has been created.",
+        )
+        db.commit()
+    except (HTTPException, SQLAlchemyError):
+        db.rollback()
+        logger.exception("Signup email verification could not be started.")
+        raise HTTPException(status_code=503, detail="Verification email could not be sent. Please retry.")
+    return {"challenge_id": str(record.id), "expires_in": 300}
+
+
+@router.post("/signup/email/verify")
+def verify_signup_email(payload: SignupVerificationRequest, request: Request, db: DbSession) -> dict:
+    _require_secret_config()
+    email = normalize_email(str(payload.email))
+    _rate_limit(db, request, "signup-email-verify", email)
+    record = db.scalar(
+        select(AuthChallenge).where(AuthChallenge.id == payload.challenge_id).with_for_update()
+    )
+    if (
+        record is None or record.purpose != "signup_email"
+        or record.consumed_at is not None or record.expires_at <= datetime.now(UTC)
+        or record.context.get("email") != email
+        or record.context.get("verification_hash")
+        or not secrets.compare_digest(record.challenge, hash_token(payload.token))
+    ):
+        raise HTTPException(status_code=400, detail="Verification token is invalid or expired. Request a new token.")
+    proof = random_token()
+    record.context = {**record.context, "verification_hash": hash_token(proof)}
+    db.commit()
+    existing = db.scalar(select(User.id).where(User.email == email))
+    return {
+        "verification_token": proof, "expires_at": record.expires_at.isoformat(),
+        "next": "login" if existing is not None else "signup",
+    }
+
+
+@router.post("/signup")
+def signup(payload: SignupRequest, request: Request, response: Response, db: DbSession) -> dict:
+    _require_secret_config()
+    email = normalize_email(str(payload.email))
+    first_name, last_name = payload.first_name.strip(), payload.last_name.strip()
+    if not first_name or not last_name:
+        raise HTTPException(status_code=422, detail="Enter your first and last name.")
     try:
         validate_password(payload.password)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     _rate_limit(db, request, "signup", email)
     if not _owner_beta_allows(email):
-        return {"message": "If signup can be completed, verification instructions will be sent."}
-    existing = db.scalar(select(User).where(User.email == email))
-    if existing is None:
-        user = User(
-            email=email,
-            password_hash=hash_password(payload.password),
+        raise HTTPException(status_code=403, detail="Registration is not available for this email.")
+    record = db.scalar(
+        select(AuthChallenge).where(AuthChallenge.id == payload.challenge_id).with_for_update()
+    )
+    now = datetime.now(UTC)
+    if (
+        record is None or record.purpose != "signup_email"
+        or record.consumed_at is not None or record.expires_at <= now
+        or record.context.get("email") != email
+        or not secrets.compare_digest(
+            record.context.get("verification_hash", ""), hash_token(payload.verification_token),
         )
-        db.add(user)
-        try:
-            db.flush()
-            token = random_token()
-            db.add(
-                AuthToken(
-                    user_id=user.id,
-                    purpose="email_verification",
-                    token_hash=hash_token(token),
-                    expires_at=datetime.now(UTC) + timedelta(hours=24),
-                )
-            )
-            _audit(db, "signup", "success", user.id)
-            db.commit()
-            _send_security_email(
-                email,
-                "Verify your email",
-                f"Complete verification by submitting this one-time token: {token}",
-            )
-        except IntegrityError:
-            db.rollback()
-        except SQLAlchemyError:
-            db.rollback()
-            logger.exception("Could not complete the signup email operation.")
-            raise HTTPException(status_code=503, detail="Signup could not be completed.")
-        except (smtplib.SMTPException, OSError):
-            logger.exception("Could not deliver the signup verification email.")
-            raise HTTPException(status_code=503, detail="Signup email could not be delivered.")
-    return {"message": "If signup can be completed, verification instructions will be sent."}
+    ):
+        raise HTTPException(status_code=400, detail="Verify your email before signing up. Verification may have expired.")
+    existing = db.scalar(select(User).where(User.email == email))
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="This email already has an account. Sign in instead.")
+    user = User(
+        email=email, password_hash=hash_password(payload.password), status="active",
+        email_verified_at=now, first_name=first_name, last_name=last_name,
+        terms_accepted_at=now, terms_version=CONSENT_VERSION,
+    )
+    db.add(user)
+    record.consumed_at = now
+    try:
+        db.flush()
+        _audit(db, "signup", "success", user.id, {"consent_version": CONSENT_VERSION})
+        return _finish_login(db, user, response)
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This email already has an account. Sign in instead.") from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.exception("Verified signup could not be completed.")
+        raise HTTPException(status_code=503, detail="Signup could not be completed. Please retry.") from error
 
 
 @router.get("/providers")
@@ -515,12 +619,6 @@ def available_authentication_providers() -> dict[str, bool]:
             and len(settings.auth_jwt_secret.encode()) >= 32
             and settings.google_client_id
             and settings.google_client_secret
-        ),
-        "demo": bool(
-            settings.auth_enabled
-            and settings.auth_jwt_secret
-            and len(settings.auth_jwt_secret.encode()) >= 32
-            and settings.demo_mode_enabled
         ),
     }
 
@@ -603,27 +701,18 @@ def login(
 ) -> dict:
     _require_secret_config()
     settings = get_settings()
-    demo_login = settings.demo_mode_enabled and payload.email.strip().casefold() == DEMO_USERNAME
-    identifier = DEMO_USERNAME if demo_login else payload.email
-    _rate_limit(db, request, "login", identifier)
-    if demo_login:
-        user = db.scalar(select(User).where(User.email == "demo@localhost.invalid"))
-    else:
-        try:
-            email = normalize_email(payload.email)
-        except ValueError:
-            email = ""
-        user = db.scalar(select(User).where(User.email == email)) if email else None
+    _rate_limit(db, request, "login", payload.email)
+    try:
+        email = normalize_email(payload.email)
+    except ValueError:
+        email = ""
+    user = db.scalar(select(User).where(User.email == email)) if email else None
     if (
         user is None
         or user.status != "active"
         or user.password_hash is None
         or not _owner_beta_allows(user.email, settings)
-        or not (
-            verify_demo_password(payload.password, user.password_hash)
-            if demo_login
-            else verify_password(user.password_hash, payload.password)
-        )
+        or not verify_password(user.password_hash, payload.password)
     ):
         _audit(db, "login", "failure", user.id if user else None)
         db.commit()
@@ -768,12 +857,23 @@ def refresh(request: Request, response: Response, db: DbSession) -> dict:
 
 @router.post("/logout", status_code=204)
 def logout(request: Request, response: Response, db: DbSession) -> Response:
-    _require_secret_config()
-    _require_csrf(request)
+    csrf_cookie = request.cookies.get(_CSRF_COOKIE)
+    csrf_header = request.headers.get("x-csrf-token")
+    csrf_valid = bool(
+        csrf_cookie
+        and csrf_header
+        and secrets.compare_digest(csrf_cookie, csrf_header)
+    )
     raw_token = request.cookies.get(_REFRESH_COOKIE)
-    if raw_token:
+    settings = get_settings()
+    secret_configured = bool(
+        settings.auth_enabled
+        and settings.auth_jwt_secret
+        and len(settings.auth_jwt_secret.encode()) >= 32
+    )
+    if csrf_valid and raw_token and secret_configured:
         try:
-            claims = verify_token(raw_token, get_settings(), "refresh")
+            claims = verify_token(raw_token, settings, "refresh")
             session_id = UUID(claims["sid"])
             session = db.get(AuthSession, session_id)
             if session is not None:
@@ -783,7 +883,11 @@ def logout(request: Request, response: Response, db: DbSession) -> Response:
                 db.commit()
         except (ValueError, KeyError):
             db.rollback()
+        except SQLAlchemyError:
+            db.rollback()
+            logger.warning("Could not revoke the authentication session during logout.")
     clear_auth_cookies(response)
+    response.status_code = 204
     return response
 
 
@@ -797,13 +901,31 @@ def forgot_password(
     email = normalize_email(str(payload.email))
     _rate_limit(db, request, "password-forgot", email)
     user = (
-        db.scalar(select(User).where(User.email == email, User.status == "active"))
+        db.scalar(select(User).where(User.email == email, User.status == "active").with_for_update())
         if _owner_beta_allows(email)
         else None
     )
     if user is not None:
         now = datetime.now(UTC)
+        latest = db.scalar(
+            select(AuthToken)
+            .where(AuthToken.user_id == user.id, AuthToken.purpose == "password_reset")
+            .order_by(AuthToken.created_at.desc())
+            .limit(1)
+        )
+        if latest is not None and latest.created_at > now - timedelta(minutes=5):
+            return {"message": "If the account exists, password reset instructions will be sent."}
         token = random_token()
+        db.execute(
+            update(AuthToken)
+            .where(
+                AuthToken.user_id == user.id,
+                AuthToken.purpose == "password_reset",
+                AuthToken.used_at.is_(None),
+                AuthToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
         db.add(
             AuthToken(
                 user_id=user.id,
@@ -812,9 +934,45 @@ def forgot_password(
                 expires_at=now + timedelta(minutes=30),
             )
         )
+        _send_security_email(
+            user.email,
+            "Reset your password",
+            f"Enter this verification code in Casework:\n\n{token}\n\n"
+            "This code expires in 30 minutes. If you did not request a reset, ignore this email.",
+        )
         db.commit()
-        _send_security_email(user.email, "Reset your password", f"One-time token: {token}")
     return {"message": "If the account exists, password reset instructions will be sent."}
+
+
+def _password_reset_token(db: Session, raw_token: str, *, lock: bool = False) -> AuthToken:
+    statement = select(AuthToken).where(
+        AuthToken.token_hash == hash_token(raw_token),
+        AuthToken.purpose == "password_reset",
+        AuthToken.used_at.is_(None),
+        AuthToken.revoked_at.is_(None),
+    )
+    token = db.scalar(statement)
+    if token is None or token.expires_at <= datetime.now(UTC):
+        raise HTTPException(status_code=400, detail="Invalid or expired code. Please try again.")
+    user = db.get(User, token.user_id, with_for_update=True) if lock else db.get(User, token.user_id)
+    if user is None or user.status != "active" or not _owner_beta_allows(user.email):
+        raise HTTPException(status_code=400, detail="Invalid or expired code. Please try again.")
+    if lock:
+        # Serialize with resends and recheck after acquiring the account lock.
+        token = db.scalar(statement.with_for_update().execution_options(populate_existing=True))
+        if token is None or token.expires_at <= datetime.now(UTC):
+            raise HTTPException(status_code=400, detail="Invalid or expired code. Please try again.")
+    return token
+
+
+@router.post("/password/verify")
+def verify_password_reset(
+    payload: EmailTokenRequest, request: Request, db: DbSession
+) -> dict[str, str]:
+    _require_secret_config()
+    _rate_limit(db, request, "password-verify")
+    _password_reset_token(db, payload.token)
+    return {"message": "Code verified. Enter your new password."}
 
 
 @router.post("/password/reset")
@@ -828,18 +986,9 @@ def reset_password(
         validate_password(payload.password)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    _rate_limit(db, request, "password-reset", hash_token(payload.token))
-    token = db.scalar(
-        select(AuthToken).where(
-            AuthToken.token_hash == hash_token(payload.token),
-            AuthToken.purpose == "password_reset",
-            AuthToken.used_at.is_(None),
-            AuthToken.revoked_at.is_(None),
-        )
-    )
+    _rate_limit(db, request, "password-reset")
+    token = _password_reset_token(db, payload.token, lock=True)
     now = datetime.now(UTC)
-    if token is None or token.expires_at <= now:
-        raise HTTPException(status_code=400, detail="Password reset token is invalid or expired.")
     user = db.get(User, token.user_id)
     if user is None or user.status != "active" or not _owner_beta_allows(user.email):
         raise HTTPException(status_code=400, detail="Password reset token is invalid or expired.")
@@ -971,7 +1120,12 @@ def _b64url_decode(value: str) -> bytes:
 
 
 @router.get("/oidc/google/start")
-def google_oidc_start(request: Request, db: DbSession) -> Response:
+def google_oidc_consent_entry() -> Response:
+    return Response(status_code=303, headers={"Location": "/?auth=login", "Cache-Control": "no-store"})
+
+
+@router.post("/oidc/google/start")
+def google_oidc_start(payload: ConsentRequest, request: Request, response: Response, db: DbSession) -> dict:
     settings = get_settings()
     _require_secret_config()
     if not settings.google_client_id or not settings.google_client_secret:
@@ -980,13 +1134,18 @@ def google_oidc_start(request: Request, db: DbSession) -> Response:
     state = random_token()
     nonce = random_token()
     verifier = secrets.token_urlsafe(48)
+    browser_binding = random_token()
     challenge = _b64url_encode(hashlib.sha256(verifier.encode()).digest())
     callback = f"{settings.auth_public_base_url.rstrip('/')}/api/auth/oidc/google/callback"
     auth_challenge = AuthChallenge(
         purpose="google_oidc",
         challenge=state,
         expires_at=datetime.now(UTC) + timedelta(minutes=10),
-        context={"nonce": nonce, "verifier": verifier},
+        context={
+            "nonce": nonce, "verifier": verifier, "consent_version": CONSENT_VERSION,
+            "consent_at": datetime.now(UTC).isoformat(),
+            "browser_binding": hash_token(browser_binding),
+        },
     )
     db.add(auth_challenge)
     db.commit()
@@ -1002,19 +1161,21 @@ def google_oidc_start(request: Request, db: DbSession) -> Response:
             "code_challenge_method": "S256",
         }
     )
-    return Response(
-        status_code=302,
-        headers={"Location": f"https://accounts.google.com/o/oauth2/v2/auth?{query}"},
+    response.set_cookie(
+        _GOOGLE_CONSENT_COOKIE, browser_binding, httponly=True,
+        secure=settings.auth_cookie_secure, samesite="lax", path="/", max_age=600,
     )
+    response.headers["Cache-Control"] = "no-store"
+    return {"authorization_url": f"https://accounts.google.com/o/oauth2/v2/auth?{query}"}
 
 
-@router.post("/oidc/google/link/start")
+@router.post("/oidc/google/link/start", response_model=None)
 def google_oidc_link_start(
     payload: GoogleLinkRequest,
     request: Request,
     user: Annotated[User, Depends(require_current_user)],
     db: DbSession,
-) -> Response:
+) -> Response | dict[str, str]:
     settings = get_settings()
     if not settings.google_client_id or not settings.google_client_secret:
         raise HTTPException(status_code=503, detail="Google sign-in is not configured.")
@@ -1062,9 +1223,12 @@ def google_oidc_link_start(
             "code_challenge_method": "S256",
         }
     )
+    authorization_url = f"https://accounts.google.com/o/oauth2/v2/auth?{query}"
+    if "application/json" in request.headers.get("accept", ""):
+        return {"authorization_url": authorization_url}
     return Response(
         status_code=302,
-        headers={"Location": f"https://accounts.google.com/o/oauth2/v2/auth?{query}"},
+        headers={"Location": authorization_url},
     )
 
 
@@ -1079,8 +1243,8 @@ def google_oidc_callback(
 ) -> Response | dict[str, str | bool]:
     settings = get_settings()
     _require_secret_config()
-    if error or not code or not settings.google_client_id or not settings.google_client_secret:
-        raise HTTPException(status_code=401, detail="Google sign-in could not be completed.")
+    if not settings.google_client_id or not settings.google_client_secret:
+        raise HTTPException(status_code=503, detail="Google sign-in is not configured.")
     _rate_limit(db, request, "google-oidc-callback")
     challenge = db.scalar(
         select(AuthChallenge).where(
@@ -1092,6 +1256,27 @@ def google_oidc_callback(
     now = datetime.now(UTC)
     if challenge is None or challenge.expires_at <= now:
         raise HTTPException(status_code=401, detail="Google sign-in could not be completed.")
+    if challenge.purpose == "google_oidc":
+        binding = request.cookies.get(_GOOGLE_CONSENT_COOKIE, "")
+        if (
+            challenge.context.get("consent_version") != CONSENT_VERSION
+            or not binding
+            or not secrets.compare_digest(
+                challenge.context.get("browser_binding", ""), hash_token(binding),
+            )
+        ):
+            raise HTTPException(status_code=401, detail="Google sign-in requires your consent. Please start again.")
+    if error or not code:
+        challenge.consumed_at = now
+        db.commit()
+        response.delete_cookie(
+            _GOOGLE_CONSENT_COOKIE, path="/", secure=settings.auth_cookie_secure,
+            httponly=True, samesite="lax",
+        )
+        response.status_code = 303
+        response.headers["Location"] = "/?auth=login"
+        response.headers["Cache-Control"] = "no-store"
+        return response
     callback_url = f"{settings.auth_public_base_url.rstrip('/')}/api/auth/oidc/google/callback"
     try:
         token_response = httpx.post(
@@ -1170,6 +1355,7 @@ def google_oidc_callback(
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+    new_account = identity is None
     if identity is not None:
         user = db.get(User, identity.user_id)
     else:
@@ -1183,6 +1369,8 @@ def google_oidc_callback(
             email=email,
             status="active",
             email_verified_at=now,
+            terms_accepted_at=datetime.fromisoformat(challenge.context["consent_at"]),
+            terms_version=CONSENT_VERSION,
         )
         db.add(user)
         db.flush()
@@ -1222,8 +1410,12 @@ def google_oidc_callback(
     _, access, refresh, csrf = _create_session(db, user)
     db.commit()
     _set_auth_cookies(response, access, refresh, csrf)
+    response.delete_cookie(
+        _GOOGLE_CONSENT_COOKIE, path="/", secure=settings.auth_cookie_secure,
+        httponly=True, samesite="lax",
+    )
     response.status_code = 303
-    response.headers["Location"] = "/"
+    response.headers["Location"] = "/?view=account" if new_account else "/"
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response

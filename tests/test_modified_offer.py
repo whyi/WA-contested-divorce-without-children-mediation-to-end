@@ -191,9 +191,12 @@ class ModifiedOfferParsingTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 403)
         load_documents.assert_not_called()
 
-    def test_modified_confirmation_requires_explicit_review(self) -> None:
+    def test_legacy_modified_mode_does_not_block_downloaded_proposal_confirmation(self) -> None:
         case_id = uuid4()
-        selection = SimpleNamespace(id=uuid4(), case_id=case_id)
+        selection = SimpleNamespace(
+            id=uuid4(), case_id=case_id, run_id=uuid4(), scenario_id="s",
+            scenario_result_json={},
+        )
         attempt = SimpleNamespace(
             revision=0,
             frozen_at=None,
@@ -202,7 +205,7 @@ class ModifiedOfferParsingTests(unittest.TestCase):
                 "sent_offer_mode": "modified",
                 "modified_offer_reviewed": False,
             },
-            snapshot_json={},
+            snapshot_json={"scenario": {"objective": "o"}},
             frozen_snapshot_json=None,
         )
         current = SimpleNamespace(
@@ -223,21 +226,21 @@ class ModifiedOfferParsingTests(unittest.TestCase):
             patch("app.offer_response._require_current_attempt_revisions"),
             patch("app.offer_response._parse_current_modified_offer") as parse_offer,
         ):
-            with self.assertRaises(HTTPException) as raised:
-                confirm_offer_sent(
-                    case_id,
-                    selection.id,
-                    OfferSentConfirmation(expected_attempt_revision=0),
-                    Response(),
-                    SimpleNamespace(id=uuid4()),
-                    db,
-                )
+            confirm_offer_sent(
+                case_id,
+                selection.id,
+                OfferSentConfirmation(expected_attempt_revision=0),
+                Response(),
+                SimpleNamespace(id=uuid4()),
+                db,
+            )
 
-        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIsNotNone(attempt.sent_confirmed_at)
+        self.assertEqual(attempt.frozen_snapshot_json["sent_attachments"], [])
         parse_offer.assert_not_called()
-        db.commit.assert_not_called()
+        db.commit.assert_called_once()
 
-    def test_modified_document_pair_is_the_complete_sent_document_set(self) -> None:
+    def test_legacy_modified_documents_remain_visible_but_do_not_mark_delivery_ready(self) -> None:
         case_id = uuid4()
         selection = SettlementScenarioSelection(
             id=uuid4(),
@@ -281,13 +284,13 @@ class ModifiedOfferParsingTests(unittest.TestCase):
         )
         result = _read_response(db, selection, response_record, 1)
 
-        self.assertTrue(result.sent_documents_complete)
+        self.assertFalse(result.sent_documents_complete)
         self.assertEqual(
             {item.kind for item in result.attachments},
             {"modified_docx", "modified_xlsx"},
         )
 
-    def test_sent_documents_are_stale_when_uploaded_before_current_draft(self) -> None:
+    def test_old_uploaded_documents_do_not_invalidate_current_downloads(self) -> None:
         case_id = uuid4()
         selection = SimpleNamespace(id=uuid4(), case_id=case_id, scenario_result_json={})
         updated_at = datetime.now(UTC)
@@ -335,7 +338,7 @@ class ModifiedOfferParsingTests(unittest.TestCase):
         )
 
         self.assertTrue(result.sent_documents_complete)
-        self.assertFalse(result.sent_documents_current)
+        self.assertTrue(result.sent_documents_current)
         self.assertEqual(result.proposal_downloaded_formats, ["docx", "xlsx"])
 
     def test_attachment_download_cannot_cross_selection_boundary(self) -> None:

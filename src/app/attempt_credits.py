@@ -13,10 +13,40 @@ from app.models import (
 )
 
 PACKAGE_SIZES = (5, 10)
+ATTEMPT_PLAN_LIMITS = {"free": 1, "essential": 3, "pro": 10}
+
+
+def account_attempt_limit(user: User) -> int:
+    plan = user.attempt_plan
+    if plan not in ATTEMPT_PLAN_LIMITS:
+        raise HTTPException(status_code=503, detail="Account attempt plan is unavailable. Contact support.")
+    return ATTEMPT_PLAN_LIMITS[plan]
+
+
+def require_attempt_within_plan(user: User, ordinal: int) -> None:
+    if ordinal > account_attempt_limit(user):
+        raise HTTPException(status_code=403, detail="Your account's attempt limit has been reached.")
+
+
 PACKAGE_CATALOG = {
     5: {"price_amount": 500, "currency": "usd"},
     10: {"price_amount": 800, "currency": "usd"},
 }
+
+
+def assign_pending_account_credits(db: Session, case: Case, user_id: UUID) -> None:
+    grants = db.scalars(
+        select(DocumentCreditLedgerEntry).where(
+            DocumentCreditLedgerEntry.user_id == user_id,
+            DocumentCreditLedgerEntry.case_id.is_(None),
+            DocumentCreditLedgerEntry.source_type == "package_purchase",
+            DocumentCreditLedgerEntry.delta > 0,
+        ).order_by(DocumentCreditLedgerEntry.created_at, DocumentCreditLedgerEntry.id).with_for_update()
+    ).all()
+    for grant in grants:
+        case.attempt_credit_balance += grant.delta
+        grant.case_id = case.id
+        grant.balance_after = case.attempt_credit_balance
 
 
 def package_size_for_price(settings: object, price_id: str | None) -> int | None:

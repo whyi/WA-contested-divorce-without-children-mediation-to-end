@@ -118,10 +118,35 @@ def lifecycle_write_allowed(case: Case, path: str) -> bool:
     return path.rstrip("/").endswith(("/reopen", "/close", "/permanent-deletion"))
 
 
+def attempt_is_locked(case: Case, ordinal: int | None = None) -> bool:
+    if not isinstance(getattr(case, "attempts_locked_at", None), datetime):
+        return False
+    floor = (getattr(case, "metadata_json", None) or {}).get("reopened_attempt_floor")
+    if (case.closed_at is None and case.status != "finalized"
+            and type(floor) is int and floor >= 2):
+        return ordinal is not None and ordinal < floor
+    return True
+
+
+def require_attempts_editable(case: Case, ordinal: int | None = None) -> None:
+    if attempt_is_locked(case, ordinal):
+        raise HTTPException(
+            status_code=409,
+            detail="This case was closed. Its negotiation attempts remain read-only.",
+        )
+
+
 def close_case_record(db: Session, case: Case, user_id: UUID, reason: str) -> None:
+    closed_at = datetime.now(UTC)
+    if "reopened_attempt_floor" in (getattr(case, "metadata_json", None) or {}):
+        metadata = dict(case.metadata_json)
+        metadata.pop("reopened_attempt_floor")
+        case.metadata_json = metadata
+    if getattr(case, "attempts_locked_at", None) is None:
+        case.attempts_locked_at = closed_at
     if case.closed_at is not None:
         return
-    case.closed_at = datetime.now(UTC)
+    case.closed_at = closed_at
     case.closed_reason = reason
     case.status_before_close = case.status
     db.add(
@@ -198,6 +223,12 @@ def reopen_case(
     case = _owned_case(db, case_id, user)
     if case.closed_at is None and case.status != "finalized":
         raise HTTPException(status_code=409, detail="This case is already open.")
+    if case.attempts_locked_at is None:
+        case.attempts_locked_at = case.closed_at or datetime.now(UTC)
+    if "reopened_attempt_floor" in (case.metadata_json or {}):
+        metadata = dict(case.metadata_json)
+        metadata.pop("reopened_attempt_floor")
+        case.metadata_json = metadata
     # Reopening restores an existing case; it is never gated by plan or other cases.
     restored = case.status_before_close
     case.status = restored if restored and restored != "finalized" else "settlement"
@@ -289,6 +320,7 @@ def export_case(
                     "id": case.id,
                     "status": case.status,
                     "closed_at": case.closed_at,
+                    "attempts_locked_at": case.attempts_locked_at,
                     "closed_reason": case.closed_reason,
                     "metadata_json": case.metadata_json,
                     "wizard_intake_json": case.wizard_intake_json,

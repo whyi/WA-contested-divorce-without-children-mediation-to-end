@@ -1,6 +1,8 @@
 from io import BytesIO
 from zipfile import BadZipFile, ZipFile
 
+from olefile import OleFileIO, STGTY_STREAM
+
 
 class UploadValidationError(ValueError):
     """An uploaded document is empty, oversized, malformed, or the wrong type."""
@@ -25,6 +27,12 @@ def validate_upload(
         )
 
     extension = filename.rpartition(".")[2].lower()
+    if expected_type == "doc":
+        if extension != "doc":
+            raise UploadValidationError("Expected a .doc file.", "unsupported_file")
+        if not is_rtf_document(content):
+            _legacy_word_header(content)
+        return
     if expected_type == "docx":
         if extension != "docx":
             raise UploadValidationError("Expected a .docx file.", "unsupported_file")
@@ -67,3 +75,31 @@ def validate_upload(
         return
 
     raise ValueError(f"Unsupported document type: {expected_type}")
+
+
+def is_rtf_document(content: bytes) -> bool:
+    return content.startswith(b"{\\rtf") and content[5:6].isdigit()
+
+
+def _legacy_word_header(content: bytes) -> bytes:
+    try:
+        with OleFileIO(BytesIO(content)) as document:
+            if not document.exists("WordDocument") or document.get_type("WordDocument") != STGTY_STREAM:
+                raise UploadValidationError(
+                    "The uploaded DOC file is not a Word binary document.", "unreadable_file"
+                )
+            header = document.openstream("WordDocument").read(32)
+    except (OSError, ValueError) as error:
+        raise UploadValidationError(
+            "The uploaded DOC file is not a readable Word binary document.", "unreadable_file"
+        ) from error
+    if len(header) < 32:
+        raise UploadValidationError("The uploaded DOC file is incomplete.", "unreadable_file")
+    return header
+
+
+def legacy_word_requires_password(content: bytes) -> bool:
+    if is_rtf_document(content):
+        return False
+    flags = int.from_bytes(_legacy_word_header(content)[10:12], "little")
+    return bool(flags & (0x0100 | 0x8000))

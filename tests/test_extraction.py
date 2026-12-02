@@ -1,8 +1,9 @@
 import hashlib
+import shutil
 import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError
@@ -19,10 +20,32 @@ from app.extraction import (
 from app.main import document_extraction_status
 from app.models import DocumentExtraction, DocumentExtractionJob
 
-from test_documents import create_pdf
+from test_documents import create_legacy_doc, create_pdf, create_rtf_doc
 
 
 class ExtractionQueueTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("libreoffice") or shutil.which("soffice"), "LibreOffice is required.")
+    def test_doc_worker_persists_binary_and_rtf_text_without_pdf_page_numbers(self) -> None:
+        for index, content in enumerate((create_legacy_doc(), create_rtf_doc())):
+            with self.subTest(format=index):
+                job, document, storage, db, lease = self._processing_fixture(content)
+                document.extension = "doc"
+                process_extraction_job(db, storage, lease)
+                self.assertEqual(job.status, "completed")
+                extracted = next(call.args[0] for call in db.add.call_args_list
+                                 if isinstance(call.args[0], DocumentExtraction))
+                self.assertIn("$500,000.", extracted.extracted_text)
+                self.assertIsNone(extracted.pages_json[0]["page_number"])
+
+    def test_missing_word_converter_is_retryable_not_an_unsupported_format(self) -> None:
+        job, document, storage, db, lease = self._processing_fixture(create_legacy_doc())
+        document.extension = "doc"
+        with patch("app.documents.shutil.which", return_value=None):
+            process_extraction_job(db, storage, lease)
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(job.error_code, "converter_unavailable")
+        db.add.assert_not_called()
+
     def test_enqueue_returns_existing_job_for_repeated_request(self) -> None:
         document_id = uuid4()
         request_id = uuid4()

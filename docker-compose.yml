@@ -42,8 +42,8 @@ services:
     command:
       - >-
         (aws --endpoint-url http://s3mock:5000 s3api head-bucket --bucket mediation-documents >/dev/null 2>&1 || aws --endpoint-url http://s3mock:5000 s3api create-bucket --bucket mediation-documents --create-bucket-configuration LocationConstraint=us-west-2)
-        && (aws --endpoint-url http://s3mock:5000 s3api head-bucket --bucket "$DELETION_LEDGER_BUCKET" >/dev/null 2>&1 || aws --endpoint-url http://s3mock:5000 s3api create-bucket --bucket "$DELETION_LEDGER_BUCKET" --create-bucket-configuration LocationConstraint=us-west-2)
-        && aws --endpoint-url http://s3mock:5000 s3api put-bucket-versioning --bucket "$DELETION_LEDGER_BUCKET" --versioning-configuration Status=Enabled
+        && (aws --endpoint-url http://s3mock:5000 s3api head-bucket --bucket "$$DELETION_LEDGER_BUCKET" >/dev/null 2>&1 || aws --endpoint-url http://s3mock:5000 s3api create-bucket --bucket "$$DELETION_LEDGER_BUCKET" --create-bucket-configuration LocationConstraint=us-west-2)
+        && aws --endpoint-url http://s3mock:5000 s3api put-bucket-versioning --bucket "$$DELETION_LEDGER_BUCKET" --versioning-configuration Status=Enabled
     restart: "no"
 
   api:
@@ -61,7 +61,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       AWS_DEFAULT_REGION: ${S3_REGION:-us-west-2}
-      MAX_UPLOAD_BYTES: 20971520
+      MAX_UPLOAD_BYTES: 10485760
       MAX_PDF_PAGES: 200
       AUTH_ENABLED: "${AUTH_ENABLED:-true}"
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-local-demo-only-signing-secret-not-for-production-123}
@@ -94,8 +94,11 @@ services:
       CASE_DATA_ENABLED: "${CASE_DATA_ENABLED:-false}"
       CASE_MATERIALS_ENABLED: "${CASE_MATERIALS_ENABLED:-false}"
       PRODUCTION_READINESS_REQUIRED: "${PRODUCTION_READINESS_REQUIRED:-false}"
-      OWNER_BETA_READINESS_REQUIRED: "${OWNER_BETA_READINESS_REQUIRED:-false}"
       AI_ANALYSIS_ENABLED: "${AI_ANALYSIS_ENABLED:-false}"
+      AI_PROVIDER: ${AI_PROVIDER:-bedrock}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL_ID: ${ANTHROPIC_MODEL_ID:-claude-sonnet-5-5}
+      ANTHROPIC_WORKSPACE_ID: ${ANTHROPIC_WORKSPACE_ID:-}
       BEDROCK_MODEL_ID: ${BEDROCK_MODEL_ID:-}
       BEDROCK_REGION: ${BEDROCK_REGION:-}
       AI_ANALYSIS_NOTICE_VERSION: ${AI_ANALYSIS_NOTICE_VERSION:-}
@@ -134,7 +137,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       AWS_DEFAULT_REGION: ${S3_REGION:-us-west-2}
-      MAX_UPLOAD_BYTES: 20971520
+      MAX_UPLOAD_BYTES: 10485760
       MAX_PDF_PAGES: 200
       AUTH_ENABLED: "${AUTH_ENABLED:-true}"
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-local-demo-only-signing-secret-not-for-production-123}
@@ -144,6 +147,10 @@ services:
       CASE_MATERIALS_ENABLED: "${CASE_MATERIALS_ENABLED:-false}"
       OWNER_BETA_READINESS_REQUIRED: "${OWNER_BETA_READINESS_REQUIRED:-false}"
       AI_ANALYSIS_ENABLED: "${AI_ANALYSIS_ENABLED:-false}"
+      AI_PROVIDER: ${AI_PROVIDER:-bedrock}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL_ID: ${ANTHROPIC_MODEL_ID:-claude-sonnet-5-5}
+      ANTHROPIC_WORKSPACE_ID: ${ANTHROPIC_WORKSPACE_ID:-}
       BEDROCK_MODEL_ID: ${BEDROCK_MODEL_ID:-}
       BEDROCK_REGION: ${BEDROCK_REGION:-}
       AI_ANALYSIS_NOTICE_VERSION: ${AI_ANALYSIS_NOTICE_VERSION:-}
@@ -174,6 +181,10 @@ services:
       CASE_MATERIALS_ENABLED: "${CASE_MATERIALS_ENABLED:-false}"
       OWNER_BETA_READINESS_REQUIRED: "${OWNER_BETA_READINESS_REQUIRED:-false}"
       AI_ANALYSIS_ENABLED: "${AI_ANALYSIS_ENABLED:-false}"
+      AI_PROVIDER: ${AI_PROVIDER:-bedrock}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL_ID: ${ANTHROPIC_MODEL_ID:-claude-sonnet-5-5}
+      ANTHROPIC_WORKSPACE_ID: ${ANTHROPIC_WORKSPACE_ID:-}
       BEDROCK_MODEL_ID: ${BEDROCK_MODEL_ID:-}
       BEDROCK_REGION: ${BEDROCK_REGION:-}
       AI_ANALYSIS_NOTICE_VERSION: ${AI_ANALYSIS_NOTICE_VERSION:-}

@@ -17,6 +17,7 @@ from app.case_lifecycle import (
     export_case,
     lifecycle_write_allowed,
     list_closed_cases,
+    require_attempts_editable,
     reopen_case,
 )
 from app.database import Base
@@ -34,6 +35,7 @@ from app.models import (
     User,
 )
 from app.offer_response import _finalize_case_record
+from app.wizard_intake import WizardIntakeDraft, WizardIntakeUpdate, update_wizard_intake
 
 
 @compiles(JSONB, "sqlite")
@@ -164,6 +166,79 @@ class LifecycleFixture(unittest.TestCase):
 
 
 class CloseAndReopenTests(LifecycleFixture):
+    def test_reopened_intake_can_change_without_mutating_locked_attempts(self) -> None:
+        original_snapshot = {"case_profile": {"metadata": {"saved": "original"}}}
+        self.attempt.frozen_snapshot_json = original_snapshot
+        self.db.commit()
+        close_case(self.case.id, CaseCloseRequest(reason="stopped"), self.user, self.db)
+        update = WizardIntakeUpdate(expected_revision=2, draft=WizardIntakeDraft.model_validate({
+            "role": "petitioner",
+            "dates": {"marriage": {"date": "2021-01-02"}},
+            "finances": [{"id": "new-asset", "category": "Cash and savings",
+                          "description": "Savings", "acquired_date": "2022-01-02",
+                          "amount": "125.00", "owners": "Joint"}],
+        }))
+        with self.assertRaises(HTTPException) as closed:
+            update_wizard_intake(self.case.id, update, self.user, self.db)
+        self.assertEqual(closed.exception.status_code, 409)
+
+        reopen_case(self.case.id, self.user, self.db)
+        result = update_wizard_intake(self.case.id, update, self.user, self.db)
+        self.assertEqual(result.revision, 3)
+        self.assertEqual(result.draft.finances[0].description, "Savings")
+        self.db.expire_all()
+        self.assertEqual(self.attempt.frozen_snapshot_json, original_snapshot)
+        self.assertEqual(self.attempt.snapshot_json, {"snap": 1})
+        self.assertEqual(self.case.attempt_credit_balance, 3)
+        with self.assertRaises(HTTPException) as stale:
+            update_wizard_intake(self.case.id, update, self.user, self.db)
+        self.assertEqual(stale.exception.status_code, 409)
+        with self.assertRaises(HTTPException) as viewer:
+            update_wizard_intake(self.case.id, update, self.viewer, self.db)
+        self.assertEqual(viewer.exception.status_code, 403)
+        membership = self.db.scalar(select(CaseMembership).where(
+            CaseMembership.case_id == self.case.id, CaseMembership.user_id == self.user.id,
+        ))
+        assert membership is not None
+        membership.suspended_at = self.case.attempts_locked_at
+        self.db.flush()
+        with self.assertRaises(HTTPException) as suspended:
+            update_wizard_intake(self.case.id, update, self.user, self.db)
+        self.assertEqual(suspended.exception.status_code, 404)
+        with self.assertRaises(HTTPException) as locked:
+            require_attempts_editable(self.case)
+        self.assertEqual(locked.exception.status_code, 409)
+
+    def test_reopen_preserves_stopped_mediation_without_restoring_editability(self) -> None:
+        self.attempt.attempt_ordinal = 3
+        current = {
+            "revision": 7, "stopped": True, "sent": True, "outcome": "rejected",
+            "notes": "Preserve response", "document_ids": [],
+        }
+        historical = {"revision": 2, "stopped": True, "sent": True}
+        self.case.metadata_json = {
+            **self.case.metadata_json,
+            "asset_mediation": {"1": historical, "3": current},
+        }
+        self.db.commit()
+        close_case(self.case.id, CaseCloseRequest(reason="stopped"), self.user, self.db)
+        reopen_case(self.case.id, self.user, self.db)
+        self.db.refresh(self.case)
+        saved = self.case.metadata_json["asset_mediation"]
+        self.assertEqual(saved["3"], current)
+        self.assertEqual(saved["1"], historical)
+        self.assertEqual(self.attempt.snapshot_json, {"snap": 1})
+        self.assertEqual(self.case.attempt_credit_balance, 3)
+        self.assertEqual(self.db.query(SettlementNegotiationAttempt).count(), 1)
+
+    def test_reopen_preserves_nonstopped_mediation(self) -> None:
+        saved = {"1": {"revision": 4, "stopped": False, "completed": True}}
+        self.case.metadata_json = {**self.case.metadata_json, "asset_mediation": saved}
+        self.db.commit()
+        close_case(self.case.id, CaseCloseRequest(), self.user, self.db)
+        reopen_case(self.case.id, self.user, self.db)
+        self.assertEqual(self.case.metadata_json["asset_mediation"], saved)
+
     def test_close_then_reopen_preserves_case_attempts_files_and_credits(self) -> None:
         close_case(self.case.id, CaseCloseRequest(reason="stopped"), self.user, self.db)
         self.db.refresh(self.case)
@@ -185,6 +260,27 @@ class CloseAndReopenTests(LifecycleFixture):
         ).all()
         self.assertCountEqual(events, ["closed", "reopened"])
 
+    def test_rejected_closure_preserves_response_and_permanent_attempt_lock(self) -> None:
+        response = {
+            "revision": 4, "outcome": "rejected", "sent": True,
+            "stopped": False, "notes": "Retained response", "document_ids": [],
+        }
+        self.case.metadata_json = {**self.case.metadata_json, "asset_mediation": {"1": response}}
+        self.db.commit()
+        result = close_case(self.case.id, CaseCloseRequest(reason="stopped"), self.user, self.db)
+        self.assertEqual(result.id, self.case.id)
+        self.assertIsNotNone(result.closed_at)
+        self.assertEqual(result.closed_reason, "stopped")
+        self.assertEqual(result.status, "settlement")
+        self.assertIsNotNone(self.case.attempts_locked_at)
+        locked_at = self.case.attempts_locked_at
+        reopen_case(self.case.id, self.user, self.db)
+        self.db.refresh(self.case)
+        self.assertEqual(self.case.metadata_json["asset_mediation"]["1"], response)
+        self.assertEqual(self.case.attempts_locked_at, locked_at)
+        self.assertEqual(self.case.attempt_credit_balance, 3)
+        self.assertEqual(self.storage.deleted, [])
+
     def test_close_has_no_expiry_or_deletion_fields_and_is_idempotent(self) -> None:
         close_case(self.case.id, CaseCloseRequest(reason="closed"), self.user, self.db)
         first = self.db.get(Case, self.case.id).closed_at
@@ -202,10 +298,29 @@ class CloseAndReopenTests(LifecycleFixture):
         self.db.commit()
         self.assertEqual(self.case.status, "finalized")
         self.assertEqual(self.case.closed_reason, "accepted")
+        self.assertIsNotNone(self.case.attempts_locked_at)
         reopen_case(self.case.id, self.user, self.db)
         self.db.refresh(self.case)
         self.assertEqual(self.case.status, "settlement")
         self.assertIsNone(self.case.closed_at)
+        self.assertIsNotNone(self.case.attempts_locked_at)
+        with self.assertRaises(HTTPException) as caught:
+            require_attempts_editable(self.case)
+        self.assertEqual(caught.exception.status_code, 409)
+
+    def test_every_closure_locks_attempts_across_reopen_and_repeated_closure(self) -> None:
+        for reason in ("stopped", "closed"):
+            with self.subTest(reason=reason):
+                close_case(self.case.id, CaseCloseRequest(reason=reason), self.user, self.db)
+                self.db.refresh(self.case)
+                locked_at = self.case.attempts_locked_at
+                self.assertIsNotNone(locked_at)
+                reopen_case(self.case.id, self.user, self.db)
+                self.db.refresh(self.case)
+                self.assertEqual(self.case.attempts_locked_at, locked_at)
+                with self.assertRaises(HTTPException) as caught:
+                    require_attempts_editable(self.case)
+                self.assertEqual(caught.exception.status_code, 409)
 
     def test_legacy_finalized_case_reopens_to_settlement(self) -> None:
         self.case.status = "finalized"
@@ -213,6 +328,7 @@ class CloseAndReopenTests(LifecycleFixture):
         reopen_case(self.case.id, self.user, self.db)
         self.db.refresh(self.case)
         self.assertEqual(self.case.status, "settlement")
+        self.assertIsNotNone(self.case.attempts_locked_at)
 
     def test_only_owners_can_close_or_reopen(self) -> None:
         for call in (
@@ -304,7 +420,16 @@ class ExportTests(LifecycleFixture):
             _, manifest = self.export()
         self.assertEqual(manifest["case"]["status"], "settlement")
         self.assertIsNotNone(manifest["case"]["closed_at"])
+        self.assertIsNotNone(manifest["case"]["attempts_locked_at"])
         self.assertEqual(self.db.get(Case, self.case.id).closed_reason, "stopped")
+
+    def test_accepted_case_export_includes_persistent_attempt_lock(self) -> None:
+        _finalize_case_record(self.case, self.user.id, self.db)
+        self.db.commit()
+
+        _, manifest = self.export()
+
+        self.assertIsNotNone(manifest["case"]["attempts_locked_at"])
 
     def test_export_minimizes_data_and_is_membership_scoped(self) -> None:
         _, manifest = self.export()

@@ -144,7 +144,7 @@ that UAT case. Automated coverage: `tests/test_materials.py`,
    Confirm upload, extraction status, and resulting document are visible to the
    owner.
 2. Verify the Free case limit of five stored attachments, rejection of the
-   sixth, and that deleting one attachment releases a slot. Verify the 2 MiB
+   sixth, and that deleting one attachment releases a slot. Verify the 10 MiB
    per-file limit using approved synthetic fixtures.
 3. Verify unsupported, encrypted, scanned, and over-page-limit samples receive
    their documented actionable status; do not imply OCR is available.
