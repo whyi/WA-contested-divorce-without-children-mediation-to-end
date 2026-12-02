@@ -1544,6 +1544,35 @@ test("Account Your case header navigates directly without loading a redirect pag
   fixture.verify();
 });
 
+test("signed-in Your case header opens a case directly from a non-case page", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    authenticated:true,
+    mode:"wizard",
+    workspaceStarted:true,
+    extraReads:{
+      [`/cases/${caseId}/workspace`]:{ ...workspace,
+        attempts:[{ ordinal:1, frozen:false, profile:{ metadata:{ asset_overview:workspace.asset_overview } } }],
+        accepted_offer_url:null },
+      [`/cases/${caseId}/asset-mediation/1`]:{ revision:1, sent:false, outcome:null,
+        completed:false, attempts_locked:false, attempt_ordinal:1, attempt_limit:3,
+        notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[] },
+    },
+  });
+  await page.goto(`${origin}/pricing`);
+  await expect(page.locator("#your-case-entry")).toBeVisible();
+  await expect(page.locator("#your-case-entry")).toHaveAttribute("href", "/?view=case");
+  const navigations = [];
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) navigations.push(frame.url());
+  });
+  await page.locator("#your-case-entry").click();
+  const destination = `/case/assets?case_id=${caseId}&attempt=1`;
+  await expect(page).toHaveURL(`${origin}${destination}`);
+  expect(navigations).toEqual([`${origin}${destination}`]);
+  expect(fixture.requests).not.toContain("GET /?view=case");
+  fixture.verify();
+});
+
 for (const width of [1280, 320]) {
   for (const kind of ["asset", "selection", "reopened", "reopened-selection"]) {
     test(`Account accepted card destination: ${kind} at ${width}px`, async ({ page }) => {

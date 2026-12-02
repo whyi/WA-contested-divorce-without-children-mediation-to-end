@@ -15023,7 +15023,7 @@
         });
         document.getElementById("your-case-entry").addEventListener("click", async (event) => {
           const link = event.currentTarget;
-          if (!accountToolsMode || !signedInDashboardAccount
+          if (!signedInDashboardAccount
             || link.getAttribute("href") !== "/?view=case"
             || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
