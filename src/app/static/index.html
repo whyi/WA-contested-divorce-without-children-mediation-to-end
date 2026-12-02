@@ -441,6 +441,12 @@
         background: var(--paper);
         font: inherit;
         cursor: pointer;
+        transition: color .18s ease, border-color .18s ease, background-color .18s ease;
+      }
+      .theme-control select:hover {
+        border-color: var(--green);
+        color: var(--theme-text-fff);
+        background: var(--green);
       }
       .theme-control select:focus-visible {
         outline: 3px solid var(--focus-ring);
@@ -474,6 +480,8 @@
         border-bottom: 1px solid var(--line);
       }
       .brand { display: inline-flex; align-items: center; gap: 11px; text-decoration: none; }
+      .brand:hover .brand-mark { background:var(--theme-background-263d33); }
+      .brand:hover .brand-name { color:var(--green); }
       .brand-mark {
         display: grid;
         width: 36px;
@@ -482,8 +490,9 @@
         border-radius: 12px;
         color:var(--theme-text-fff);
         background:var(--green);
+        transition: background-color .18s ease;
       }
-      .brand-name { font-family: Georgia, "Times New Roman", serif; font-size: 21px; font-weight: 700; letter-spacing: -.04em; }
+      .brand-name { font-family: Georgia, "Times New Roman", serif; font-size: 21px; font-weight: 700; letter-spacing: -.04em; transition: color .18s ease; }
       .nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; max-width: 100%; margin-left: auto; gap: 10px; color:var(--theme-text-56635d); font-size: 13px; }
       .account-navigation { display: flex; align-items: center; gap: inherit; }
       .account-navigation:not(:has(> :not([hidden]))) { display: none; }
@@ -497,7 +506,9 @@
         background:transparent;
         cursor: pointer;
         font-weight: 650;
+        transition: color .18s ease, border-color .18s ease, background-color .18s ease;
       }
+      .nav-cta:hover { border-color:var(--green); color:var(--theme-text-fff) !important; background:var(--green); }
       .theme-control select { min-width: 90px; }
       .account-section { padding: 0 0 82px; }
       .account-panel {
