@@ -14,7 +14,10 @@
         }
         const view = new URLSearchParams(window.location.search).get("view");
         const isPublicHeaderPage = path === "" || path === "/pricing" || path.startsWith("/demo/");
-        const canReuseSignedOutHeader = path === "" || path === "/pricing";
+        if (path.startsWith("/demo/")) {
+          document.documentElement.dataset.demoHeader = "true";
+        }
+        const canReuseSignedOutHeader = isPublicHeaderPage;
         const headerSessionStorageKey = "casework-public-header-session";
         const hasVerifiedSession = document.documentElement.dataset.headerSession === "verified";
         let hasCachedSignedOutSession = false;
@@ -418,6 +421,11 @@
       }
 
       * { box-sizing: border-box; }
+      @view-transition { navigation: auto; }
+      .topbar { view-transition-name: shared-header; }
+      ::view-transition-group(shared-header) { animation-duration: 120ms; }
+      ::view-transition-old(root),
+      ::view-transition-new(root) { animation-duration: 120ms; }
       html { scroll-behavior: smooth; }
       body { margin: 0; color: var(--ink); background: var(--page-background); }
       a { color: inherit; }
@@ -943,6 +951,11 @@
       body[data-demo-page] .topbar .nav #demo1-entry,
       body[data-demo-page] .topbar .nav #login-entry,
       body[data-demo-page] .topbar .nav #account-entry { display: inline-flex; }
+      html[data-demo-header="true"] .topbar .nav #pricing-entry,
+      html[data-demo-header="true"] .topbar .nav #demo1-entry,
+      html[data-demo-header="true"] .topbar .nav #login-entry,
+      html[data-demo-header="true"] .topbar .nav #account-entry { display: inline-flex !important; }
+      html[data-demo-header="true"] #account-entry[hidden] { visibility: visible; pointer-events: auto; }
       body[data-demo-page="documents"] main > section:not(#documents-demo),
       body[data-demo-page="wizard"] main > section:not(#wizard-demo) { display: none; }
       body[data-demo-page="start"] main > section:not(#account-dashboard) { display: none; }
