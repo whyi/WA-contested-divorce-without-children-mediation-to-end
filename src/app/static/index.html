@@ -3286,6 +3286,7 @@
         const accountActiveCaseList = document.getElementById("account-active-case-list");
         const accountActiveCaseStatus = document.getElementById("account-active-case-status");
         const logoutButton = document.getElementById("logout-button");
+        let signedInDashboardAccount = null;
         const emailEntryForm = document.getElementById("email-entry-form");
         const signupEmail = document.getElementById("signup-email");
         const signupSubmit = document.getElementById("signup-submit");
@@ -8895,6 +8896,13 @@
           const refreshAttempt = async () => {
             try {
               const destination = await readAccountActiveCase(item);
+              const target = new URL(destination.href, window.location.origin);
+              if (target.origin !== window.location.origin) {
+                throw new Error("Your latest attempt destination could not be verified. Please retry.");
+              }
+              const yourCaseLink = document.getElementById("your-case-entry");
+              delete yourCaseLink.dataset.selfNavigationTarget;
+              yourCaseLink.href = `${target.pathname}${target.search}`;
               go.textContent = destination.label;
               accountActiveCaseStatus.textContent = "";
               accountActiveCaseStatus.dataset.kind = "";
@@ -14212,6 +14220,7 @@
             ) {
               throw new Error("Your account status could not be verified. Please try again.");
             }
+            signedInDashboardAccount = account;
             showDashboardShell();
             delete document.documentElement.dataset.sessionChecking;
             showSignedInNavigation();
@@ -15008,6 +15017,20 @@
           if (accountToolsMode && !accountToolsSection.hidden && event.button === 0
             && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
             event.preventDefault();
+          }
+        });
+        document.getElementById("your-case-entry").addEventListener("click", async (event) => {
+          const link = event.currentTarget;
+          if (!accountToolsMode || !signedInDashboardAccount
+            || link.getAttribute("href") !== "/?view=case"
+            || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          try {
+            await openFinalCaseCircle(signedInDashboardAccount);
+          } catch (error) {
+            accountActiveCaseStatus.textContent = error instanceof Error
+              ? error.message : "Your case could not be opened. Please retry.";
+            accountActiveCaseStatus.dataset.kind = "error";
           }
         });
 
