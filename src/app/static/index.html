@@ -939,7 +939,10 @@
         .wizard-form-grid { grid-template-columns: 1fr; }
         .wizard-date-row { grid-template-columns: 1fr; }
       }
-      body[data-demo-page] .topbar .nav a:not(.demo-entry) { display: none; }
+      body[data-demo-page] .topbar .nav #pricing-entry,
+      body[data-demo-page] .topbar .nav #demo1-entry,
+      body[data-demo-page] .topbar .nav #login-entry,
+      body[data-demo-page] .topbar .nav #account-entry { display: inline-flex; }
       body[data-demo-page="documents"] main > section:not(#documents-demo),
       body[data-demo-page="wizard"] main > section:not(#wizard-demo) { display: none; }
       body[data-demo-page="start"] main > section:not(#account-dashboard) { display: none; }
@@ -1895,6 +1898,8 @@
       }
       #account .account-form-wrap { max-width: none; }
       #account [hidden], #login-entry[hidden] { display: none !important; }
+      body[data-demo-page]:not(.authenticated-view):not(.signed-in-home) #login-entry[hidden],
+      body[data-demo-page][data-demo-signed-out="true"] #login-entry[hidden] { display: inline-flex !important; visibility: visible; }
       #account h2 { margin: 0 0 32px; text-align: center; font-size: clamp(26px, 4vw, 36px); }
       #account .account-form input { min-height: 52px; font-size: 16px; }
       #account .social-button { min-height: 52px; font-size: 16px; }
@@ -2086,6 +2091,10 @@
         (() => {
           const currentRoute = (url) => {
             if (url.pathname === "/pricing") return "pricing";
+            if (url.pathname.startsWith("/demo/")) {
+              const source = url.searchParams.get("source");
+              return source === "demo2" ? "demo:demo2" : source === "demo1" ? "demo:demo1" : null;
+            }
             if (url.pathname !== "/") return null;
             const authView = url.searchParams.get("auth");
             if (["login", "signup", "verify", "reset"].includes(authView)) return `auth:${authView}`;
@@ -2097,6 +2106,7 @@
           const headerLinks = [
             ["brand-link", "home"],
             ["pricing-entry", "pricing"],
+            ["demo1-entry", "demo:demo1"],
             ["login-entry", "auth:login"],
             ["account-entry", "auth:signup"],
           ];
@@ -2117,6 +2127,9 @@
           });
           if (document.documentElement.dataset.headerSignedOut === "true") {
             document.getElementById("account-entry").hidden = false;
+          }
+          if (window.location.pathname.startsWith("/demo")) {
+            document.getElementById("login-entry").hidden = false;
           }
           if (window.location.pathname.startsWith("/demo")
             || document.documentElement.dataset.headerSession !== "verified") return;
@@ -15064,6 +15077,7 @@
 
         async function showDemoSignupForVerifiedSignOut() {
           const accountEntry = document.getElementById("account-entry");
+          const loginEntry = document.getElementById("login-entry");
           try {
             const response = await fetch("/api/v1/dashboard/status", {
               credentials: "same-origin",
@@ -15072,15 +15086,19 @@
             });
             if (response.status === 401) {
               rememberVerifiedPublicSignOut();
+              showSignedOutNavigation();
               document.body.dataset.demoSignedOut = "true";
+              loginEntry.hidden = false;
               accountEntry.hidden = false;
               return;
             }
             if (!response.ok) throw new Error("Could not verify the session for signup navigation.");
             clearPublicHeaderSignOutHint();
+            loginEntry.hidden = true;
             accountEntry.hidden = true;
           } catch (error) {
             delete document.body.dataset.demoSignedOut;
+            loginEntry.hidden = false;
             accountEntry.hidden = true;
             console.error(
               error instanceof Error ? error.message : "Could not verify the session for signup navigation.",

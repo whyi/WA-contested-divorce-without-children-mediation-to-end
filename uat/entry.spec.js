@@ -910,6 +910,31 @@ test.describe("shared header control order", () => {
   }
 });
 
+test("repeated Try the demo click does not reload the current demo page", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.goto(origin);
+  await expect(page.locator("#demo1-entry")).toBeVisible();
+
+  await page.locator("#demo1-entry").click();
+  await page.waitForURL(url => new URL(url).pathname.startsWith("/demo/"));
+  await expect(page.locator("#login-entry")).toBeVisible();
+  await expect(page.locator("#account-entry")).toBeVisible();
+
+  const beforeNavigationCount = await page.evaluate(() =>
+    performance.getEntriesByType("navigation").length,
+  );
+  const urlBefore = page.url();
+  await page.locator("#demo1-entry").click();
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(urlBefore);
+  expect(await page.evaluate(() =>
+    performance.getEntriesByType("navigation").length,
+  )).toBe(beforeNavigationCount);
+  await expect(page.locator("#login-entry")).toBeVisible();
+  await expect(page.locator("#account-entry")).toBeVisible();
+  fixture.verify();
+});
+
 test("Try the demo stays beside Pricing on every shared-header page", async ({ page }) => {
   for (const authenticated of [false, true]) {
     const fixture = await installFixtures(page, {
