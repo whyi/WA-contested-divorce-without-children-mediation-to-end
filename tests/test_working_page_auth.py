@@ -59,11 +59,16 @@ class WorkingPageAuthTests(unittest.TestCase):
 
     def test_valid_active_session_can_open_every_real_working_page(self):
         with patch("app.auth_routes.verify_token", return_value={"sub": str(self.user.id), "sid": str(uuid4())}):
-            for path in ("/settlement-completion", "/rejection-completion", "/case/assets", "/case/files", "/onboarding/upload", "/onboarding/wizard"):
+            for path in ("/settlement-completion", "/rejection-completion", "/case/assets", "/onboarding/wizard"):
                 response = self.request(path)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
                 self.assertIn("Casework", response.text)
+            for path, target in (("/case/files", "/case/assets"), ("/onboarding/upload", "/onboarding/wizard")):
+                response = self.request(path)
+                self.assertEqual(response.status_code, 307)
+                self.assertEqual(response.headers["location"], target)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_invalid_token_and_expired_revoked_inactive_or_deleted_sessions_redirect(self):
         with patch("app.auth_routes.verify_token", side_effect=ValueError("Invalid token")):
@@ -96,7 +101,8 @@ class WorkingPageAuthTests(unittest.TestCase):
         log.assert_called_once()
 
     def test_home_and_demo_stay_public(self):
-        for path in ("/", "/?auth=login", "/demo/start?source=demo1", "/demo/start?source=demo2", "/demo/wizard", "/demo/settlement-completion"):
+        for path in ("/", "/?auth=login", "/demo/start?source=demo1", "/demo/wizard", "/demo/settlement-completion"):
             response = self.request(path, token=False)
             self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.request("/demo/start?source=demo2", token=False).status_code, 404)
         self.db.get.assert_not_called()

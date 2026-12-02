@@ -53,17 +53,13 @@ test("SMOKE-04", async ({ page }) => {
   await expect(page.locator("#login-form")).toBeHidden();
 });
 
-for (const [id, source] of [
-  ["SMOKE-05", "demo1"],
-  ["SMOKE-06", "demo2"],
-]) {
-  test(id, async ({ page }) => {
-    await page.goto(`/demo/start?source=${source}`);
-    await expect(page).toHaveURL(`${approvedOrigin}/demo/start?source=${source}`);
-    await expect(page.locator("#demo-case-choice-page")).toBeVisible();
-    await expect(page.locator("#demo-case-documents-link")).toBeVisible();
-    await expect(page.locator("#demo-case-wizard-link")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Active cases", exact: true })).toBeHidden();
-    await expect(page.getByRole("heading", { name: "Your case workspace", exact: true })).toBeHidden();
-  });
-}
+test("SMOKE-05", async ({ page }) => {
+  await page.goto("/demo/start?source=demo1");
+  await expect(page).toHaveURL(/\/demo\/wizard\?source=demo1&demo_case_id=/);
+  await expect(page.locator("#wizard-demo")).toBeVisible();
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
+});
+
+test("SMOKE-06", async ({ request }) => {
+  expect((await request.get("/demo/start?source=demo2")).status()).toBe(404);
+});

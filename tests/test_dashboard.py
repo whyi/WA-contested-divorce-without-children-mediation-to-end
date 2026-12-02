@@ -106,6 +106,12 @@ class DashboardStatusTests(unittest.TestCase):
             ({"workflow_mode": "upload"}, True, 0, True),
             ({}, False, 1, True),
             ({"asset_overview": {"overview": {"snapshots": [{"date": "2025-01-01"}]}}}, False, 0, True),
+            ({"workflow_mode": "wizard"}, True, 0, False),
+            ({"workflow_mode": "wizard", "workspace_started": True,
+              "asset_overview": {"overview": {"snapshots": [{"date": "2025-01-01"}]}}}, True, 0, False),
+            ({"workflow_mode": "wizard", "wizard_completed": True}, True, 0, True),
+            ({"workflow_mode": "wizard"}, True, 1, True),
+            ({"workflow_mode": "wizard", "wizard_completed": True, "resume_stage": "wizard"}, True, 1, False),
         ]:
             with self.subTest(metadata=metadata, documents=documents, attempts=attempts):
                 db.execute.return_value.all.return_value = [

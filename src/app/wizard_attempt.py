@@ -108,18 +108,21 @@ def _cents(amount: Decimal) -> int:
 
 def _terms(draft: WizardIntakeDraft) -> tuple[list[str], list[dict]]:
     candidates: list[tuple[str, str, str]] = []
+    names = {entry.id: _entry_name(entry, index) for index, entry in enumerate(draft.finances, 1)}
     for issue in draft.issues:
         topic, outcome = issue.topic.strip(), issue.outcome.strip()
         if not topic and not outcome:
             continue
         body = f"{topic}: {outcome}" if topic and outcome else topic or outcome
-        candidates.append(("issue", topic or outcome, f"Issue — {body}"))
+        prefix = f"{names[issue.finance_id]}: " if issue.finance_id else ""
+        candidates.append(("issue", topic or outcome, f"Issue — {prefix}{body}"))
     for agreement in draft.agreements:
         summary = agreement.summary.strip()
         if not summary:
             continue
         suffix = f" ({agreement.date.isoformat()})" if agreement.date else ""
-        candidates.append(("agreement", summary, f"Agreement — {summary}{suffix}"))
+        prefix = f"{names[agreement.finance_id]}: " if agreement.finance_id else ""
+        candidates.append(("agreement", summary, f"Agreement — {prefix}{summary}{suffix}"))
     terms: list[str] = []
     excluded: list[dict] = []
     for kind, label, term in candidates:

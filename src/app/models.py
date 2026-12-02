@@ -944,6 +944,7 @@ class CaseProfileFactEvent(Base):
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
+        CheckConstraint("attempt_plan IN ('free', 'essential', 'pro')", name="ck_users_attempt_plan"),
         CheckConstraint(
             "status IN ('pending_verification', 'active', 'locked', 'disabled')",
             name="ck_users_status",
@@ -957,6 +958,7 @@ class User(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     password_hash: Mapped[str | None] = mapped_column(String(512))
+    attempt_plan: Mapped[str] = mapped_column(String(20), nullable=False, default="free", server_default="free")
     first_name: Mapped[str | None] = mapped_column(String(100))
     last_name: Mapped[str | None] = mapped_column(String(100))
     terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

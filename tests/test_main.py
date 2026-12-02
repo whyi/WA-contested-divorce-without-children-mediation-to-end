@@ -117,6 +117,7 @@ class MainWorkflowTests(unittest.TestCase):
         user_id = uuid4()
         request = SimpleNamespace(state=SimpleNamespace(user_id=user_id))
         db = Mock()
+        db.scalars.return_value.all.return_value = []
         settings = Settings(owner_beta_fixture_reset_enabled=False)
         with (
             patch("app.main.settings", settings),
@@ -209,6 +210,7 @@ class MainWorkflowTests(unittest.TestCase):
     def test_create_case_saves_dashboard_title_and_starting_workflow(self) -> None:
         user_id = uuid4()
         db = Mock()
+        db.scalars.return_value.all.return_value = []
         db.get.return_value = SimpleNamespace(
         )
         db.scalar.return_value = 0
@@ -226,6 +228,20 @@ class MainWorkflowTests(unittest.TestCase):
         })
         self.assertEqual(case.status, "draft")
         db.commit.assert_called_once()
+
+    def test_new_case_always_starts_with_guided_intake(self) -> None:
+        for requested_mode in (None, "upload", "wizard"):
+            db = Mock()
+            db.get.return_value = SimpleNamespace(status="active")
+            db.scalar.return_value = 0
+            db.scalars.return_value.all.return_value = []
+            request = SimpleNamespace(state=SimpleNamespace(user_id=uuid4()))
+            case = create_case(CaseCreate(
+                workflow_mode=requested_mode,
+                metadata={"workflow_mode": "upload", "retained": "saved metadata"},
+            ), request, db)
+            self.assertEqual(case.metadata_json["workflow_mode"], "wizard")
+            self.assertEqual(case.metadata_json["retained"], "saved metadata")
 
     def test_oauth_callback_access_logs_redact_query_credentials(self) -> None:
         import logging
@@ -256,7 +272,7 @@ class MainWorkflowTests(unittest.TestCase):
 
     def test_theme_selection_persistence_and_shared_page_coverage(self) -> None:
         pages = []
-        for path in ("/", "/demo?source=demo2&demo_case_id=theme-test-case", "/demo/wizard"):
+        for path in ("/", "/demo?source=demo1&demo_case_id=theme-test-case", "/demo/wizard"):
             status, body = asyncio.run(request_app(path))
             self.assertEqual(status, 200)
             pages.append(body.decode())
@@ -404,15 +420,15 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertIn('name="email" type="text" autocomplete="username"', page)
         self.assertIn('id="verify-form"', page)
         self.assertIn('class="nav-cta auth-entry login-entry" id="login-entry" href="/?auth=login"', page)
-        self.assertIn('class="nav-cta auth-entry" id="account-entry" href="/?auth=signup"', page)
-        self.assertIn('id="demo1-entry" href="/demo/start?source=demo1">Demo 1 — Free</a>', page)
-        self.assertIn('id="demo2-entry" href="/demo/start?source=demo2">Demo 2 — Essential</a>', page)
-        self.assertEqual(page.count('class="nav-cta demo-entry"'), 2)
+        self.assertIn('id="account-entry" href="/?auth=signup"', page)
+        self.assertIn('id="demo1-entry" href="/demo/start?source=demo1">Try the demo</a>', page)
+        self.assertNotIn('id="demo2-entry"', page)
+        self.assertEqual(page.count('class="nav-cta demo-entry"'), 1)
         self.assertNotIn('id="demo-choices"', page)
         self.assertNotIn('class="demo-quick-link"', page)
         self.assertNotIn("demo-landing-banner", page)
         self.assertNotIn("Continue as Free account", page)
-        self.assertIn('id="documents-demo"', page)
+        self.assertNotIn('id="documents-demo"', page)
         self.assertIn('id="wizard-demo"', page)
         self.assertIn('.authenticated-view .nav a:not(.demo-entry)', page)
         self.assertIn('const demoMode = window.location.pathname === "/demo";', page)
@@ -423,27 +439,23 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertIn('"/api/auth/providers"', page)
         self.assertIn('"/api/auth/oidc/google/start"', page)
         self.assertIn("Log in or sign up for free", page)
-        self.assertIn("Illustrative interface — not an active case", page)
+        self.assertIn('id="homepage-workflow-carousel"', page)
         self.assertIn('id="account-dashboard"', page)
         self.assertIn('id="dashboard-loading" role="status"', page)
-        self.assertIn('id="case-create-page"', page)
+        self.assertNotIn('id="case-create-page"', page)
         self.assertNotIn('id="case-title-input"', page)
-        self.assertIn('id="demo-case-choice-page"', page)
-        self.assertIn('id="demo-case-documents-link" href="/demo/documents"', page)
-        self.assertIn('id="demo-case-wizard-link" href="/demo/wizard"', page)
-        self.assertIn("I have documents", page)
-        self.assertIn("Guide me step by step", page)
-        self.assertIn('data-start-mode="upload"', page)
-        self.assertIn('data-start-mode="wizard"', page)
+        self.assertNotIn('data-start-mode="upload"', page)
+        self.assertNotIn('data-start-mode="wizard"', page)
         self.assertNotIn('id="materials-workflow"', page)
         self.assertNotIn('id="materials-back"', page)
         self.assertNotIn('id="existing-offer-continue-row"', page)
+        self.assertNotIn('id="case-create-dialog"', page)
         self.assertIn('get("start_case") === "1"', page)
-        self.assertNotIn('confirmation: "DELETE CASE"', page)
+        self.assertIn('confirmation: "DELETE CASE"', page)
+        self.assertNotIn('id="settlement-case-delete"', page)
         self.assertIn("actions.append(exportButton, close, go)", page)
-        self.assertIn('id="demo-file-input"', page)
-        self.assertIn("function initializeCaseDocumentsLayout", page)
-        self.assertIn("async function uploadCaseFiles", page)
+        self.assertNotIn('id="demo-file-input"', page)
+        self.assertNotIn('type="file"', page)
         self.assertNotIn('id="analysis-controls"', page)
         self.assertNotIn('id="proposal-review"', page)
         self.assertIn('id="dashboard-retry"', page)
@@ -470,26 +482,22 @@ class MainWorkflowTests(unittest.TestCase):
         legacy_entry_paths = (
             ("/demo/1", "/demo/start?source=demo1"),
             ("/demo/1/dashboard", "/demo/start?source=demo1"),
-            ("/demo/2", "/demo/start?source=demo2"),
-            ("/demo/2/dashboard", "/demo/start?source=demo2"),
-            ("/demo/dashboard", "/demo/start?source=demo2"),
+            ("/demo/dashboard", "/demo/start?source=demo1"),
             ("/demo?source=demo1", "/demo/start?source=demo1"),
-            ("/demo?source=demo2", "/demo/start?source=demo2"),
         )
         with TestClient(app, follow_redirects=False) as client:
             for path, target in legacy_entry_paths:
                 response = client.get(path)
                 self.assertEqual(response.status_code, 307)
                 self.assertEqual(response.headers["location"], target)
-            self.assertEqual(client.get("/demo/start?source=demo2").status_code, 200)
+            self.assertEqual(client.get("/demo/start?source=demo2").status_code, 404)
             self.assertEqual(client.get("/demo/start?source=invalid").status_code, 400)
             self.assertEqual(client.get("/demo?source=invalid").status_code, 400)
 
         paths = (
             "/demo/start?source=demo1",
-            "/demo?source=demo2&demo_case_id=sample-case",
+            "/demo?source=demo1&demo_case_id=sample-case",
             "/demo?source=demo1&demo_case_id=demo-free-case",
-            "/demo/start?source=demo2",
         )
         with patch("app.main.require_current_user"), TestClient(app) as client:
             responses = [client.get(path) for path in paths]
@@ -507,32 +515,23 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertNotIn("archiveDemoCase", page)
         self.assertNotIn("restoreDemoCase", page)
         self.assertIn('if (serialized === null) return null;', page)
-        self.assertIn('workflow_mode: mode === "documents" ? "upload" : "wizard"', page)
-        self.assertIn("const selectedCase = sampleCase || parsed.active[0] || parsed.archived[0] || null;", page)
-        self.assertIn('function showDemoCaseChoicePage()', page)
+        self.assertIn('workflow_mode: "wizard"', page)
+        self.assertIn("const selectedCase = parsed.active[0] || parsed.archived[0] || null;", page)
+        self.assertIn('function startGuidedDemo()', page)
         self.assertIn('const demoCaseStorageKey = `casework-demo-case-v2:${demoSource}`', page)
         self.assertIn('const legacyDemoCaseStorageKey = `casework-demo-cases-v1:${demoSource}`', page)
-        self.assertIn('demoCaseDocumentsLink.href = `/demo/documents?${query}`', page)
-        self.assertIn('demoCaseWizardLink.href = `/demo/wizard?${query}`', page)
         self.assertIn('window.location.assign(demoAssetOverviewUrl(demoCurrentCaseId))', page)
-        self.assertIn('const demoAttemptLimit = demoSource === "demo1" ? 1 : 3;', page)
+        self.assertIn('const demoAttemptLimit = 4;', page)
         self.assertIn("window.localStorage.getItem(demoCaseStorageKey)", page)
         self.assertIn("window.localStorage.setItem(demoCaseStorageKey, JSON.stringify(data))", page)
         self.assertIn("function continueSettlementDemoAttempt()", page)
         self.assertIn("settlementDemoAttemptOrdinal >= demoAttemptLimit", page)
-        self.assertIn("demoCaseDocumentsLink.addEventListener(\"click\"", page)
-        self.assertIn("demoCaseWizardLink.addEventListener(\"click\"", page)
         self.assertIn('demo:${demoSource}:${demoCurrentCaseId}', page)
-        self.assertIn('document.body.dataset.demoPlan = demoSource === "demo2" ? "essential" : "free"', page)
+        self.assertIn('document.body.dataset.demoPlan = "guided"', page)
         self.assertNotIn("casework-demo-case-completed", page)
         self.assertNotIn('id="demo-completed-case"', page)
         self.assertIn("} else if (demoStartMode) {", start_page)
-        self.assertIn("if (demoCaseData) {", start_page)
-        self.assertIn("window.location.replace(demoAssetOverviewUrl(demoCaseData.id))", start_page)
-        self.assertLess(
-            start_page.index('id="demo-case-choice-page"'),
-            start_page.index('id="existing-cases"'),
-        )
+        self.assertIn("startGuidedDemo();", start_page)
         self.assertIn(".demo-workspace-header[hidden] { display: none; }", start_page)
 
     def test_billing_data_loads_only_after_valid_dashboard_status(self) -> None:
@@ -578,8 +577,7 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertIn('<input id="settlement-end-date" type="date"', page)
         self.assertIn('id="settlement-date-range-overlay"', page)
         self.assertIn("Drag along the chart", page)
-        self.assertIn('id="settlement-scenario-results" role="radiogroup"', table_section)
-        self.assertIn('aria-label="Select a fictional settlement scenario"', table_section)
+        self.assertIn('id="settlement-scenario-results"', table_section)
         self.assertIn('id="settlement-demo-docx-download"', table_section)
         self.assertIn('id="settlement-demo-xlsx-download"', table_section)
         self.assertIn('id="settlement-demo-response-preview"', table_section)
@@ -612,20 +610,15 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertIn('id="settlement-completion-demo-content"', page)
         self.assertIn('`/demo/settlement-completion?source=${demoSource}&demo_case_id=${encodeURIComponent(demoCurrentCaseId)}`', page)
         self.assertIn("fictional-final-cr2a-agreement.docx", table_section)
-        self.assertIn('const demoAttemptLimit = demoSource === "demo1" ? 1 : 3;', page)
-        self.assertIn("The Free demo allows one attempt.", page)
-        self.assertIn("The Essential demo allows up to ${demoAttemptLimit} attempts.", page)
+        self.assertIn('const demoAttemptLimit = 4;', page)
+        self.assertIn('const demoOfferShares = [65, 60, 57, 55];', page)
         self.assertNotIn('type="file"', table_section)
-        self.assertIn('id="settlement-demo-counteroffer-file" type="file"', page)
-        self.assertIn("it stays in this browser and is not sent or analyzed", table_section)
+        self.assertNotIn('id="settlement-demo-counteroffer-file"', page)
         self.assertIn('id="settlement-scenario-status" role="status"', page)
         self.assertIn("function renderDemoSettlementScenarios()", page)
-        self.assertIn('{ label: "Higher proposed share", share: 55 }', page)
-        self.assertIn('{ label: "Even proposed share", share: 50 }', page)
-        self.assertIn('{ label: "Lower proposed share", share: 45 }', page)
+        self.assertIn("share:settlementDemoSelectedShareBps", page)
         self.assertNotIn('id="settlement-demo-export-share"', page)
         self.assertNotIn("settlementDemoExportShare", page)
-        self.assertIn('radioName: "settlement-demo-scenario"', page)
         self.assertIn("community_share_bps: settlementDemoSelectedShareBps", page)
         self.assertIn("settlementDemoResponseFiles.hidden = false", page)
         self.assertIn("settlementDemoResponseOutcome === \"counteroffer\"", page)
@@ -656,7 +649,7 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertNotIn("openAssetAnalysis", page)
         self.assertNotIn("loadAnalysisOptions", page)
         self.assertIn("<strong>Fictional example only.</strong>", page)
-        self.assertIn("not based on your uploaded documents or case facts", page)
+        self.assertIn("not based on your case facts", page)
         self.assertIn('id="asset-table-rows"', page)
         self.assertIn('id="asset-table-total"', page)
         self.assertIn('id="asset-timeline-chart"', page)
@@ -788,31 +781,15 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertIn('value="joint"', finance_markup)
         self.assertIn('value="individual"', finance_markup)
 
-    def test_wizard_section_navigation_opens_an_editable_entry(self) -> None:
+    def test_wizard_shows_manual_case_and_finance_sections(self) -> None:
         status, body = asyncio.run(request_app("/demo/wizard"))
 
         self.assertEqual(status, 200)
         page = body.decode()
-        for section_id in (
-            "wizard-dates",
-            "wizard-finances",
-            "wizard-issues",
-            "wizard-agreements",
-            "wizard-review",
-        ):
-            self.assertIn(f'id="{section_id}" tabindex="-1"', page)
-
-        navigation = page.split(
-            "function handleWizardSectionNavigation(event)", 1
-        )[1].split("function handleWizardCollectionClick", 1)[0]
-        self.assertIn('a[href^="#wizard-"]', navigation)
-        self.assertIn('"wizard-finances": "finances"', navigation)
-        self.assertIn('"wizard-issues": "issues"', navigation)
-        self.assertIn('"wizard-agreements": "agreements"', navigation)
-        self.assertIn("wizardDraft[collection].length === 0", navigation)
-        self.assertIn("addWizardEntry(collection)", navigation)
-        self.assertIn('setAttribute("aria-current", "step")', navigation)
-        self.assertIn("focusTarget.focus({ preventScroll: true })", navigation)
+        self.assertIn('id="wizard-dates"', page)
+        self.assertIn('id="wizard-finances"', page)
+        self.assertNotIn('id="wizard-issues"', page)
+        self.assertNotIn('id="wizard-agreements"', page)
 
     def test_browser_local_ids_work_on_insecure_lan_http(self) -> None:
         status, body = asyncio.run(request_app("/demo/wizard"))
@@ -827,25 +804,17 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertIn("webCrypto?.getRandomValues", id_generator)
         self.assertIn("Math.random()", id_generator)
         self.assertNotIn("crypto.randomUUID()", id_generator)
-        demo_case_creation = page.split("function showDemoCaseChoicePage()", 1)[1].split(
+        demo_case_creation = page.split("function startGuidedDemo()", 1)[1].split(
             "function startDemoCase", 1
         )[0]
         self.assertIn('createLocalId("case")', demo_case_creation)
 
-    def test_wizard_supports_browser_local_optional_files_for_each_record(self) -> None:
+    def test_wizard_has_no_file_upload_controls(self) -> None:
         status, body = asyncio.run(request_app("/demo/wizard"))
 
         self.assertEqual(status, 200)
         page = body.decode()
-        collection_renderer = page.split(
-            "function renderWizardCollections()", 1
-        )[1].split("function refreshWizardReview()", 1)[0]
-        for collection in ("finances", "issues", "agreements"):
-            self.assertIn(f'wizardAttachmentMarkup(entry, "{collection}")', collection_renderer)
-        self.assertIn('type="file" multiple data-wizard-files="${collection}"', page)
-        self.assertIn("stay in this browser only", page)
-        self.assertIn("blob: file.slice(0, file.size, file.type)", page)
-        self.assertIn("Evidence is not uploaded or analyzed.", page)
+        self.assertNotIn('type="file"', page)
 
     def test_property_tracing_api_persists_case_facts_and_returns_candidates(self) -> None:
         case = SimpleNamespace(
@@ -1183,7 +1152,7 @@ class MainWorkflowTests(unittest.TestCase):
         paths = (
             "/onboarding/upload",
             "/onboarding/wizard",
-            "/demo?source=demo2&demo_case_id=sample-case",
+            "/demo?source=demo1&demo_case_id=sample-case",
             "/demo/files",
             "/demo/documents",
             "/demo/wizard",
@@ -1196,13 +1165,13 @@ class MainWorkflowTests(unittest.TestCase):
             page = response.text
             self.assertIn('id="account-dashboard"', page)
             self.assertIn('"/api/v1/dashboard/status"', page)
-            self.assertIn('id="case-create-page"', page)
+            self.assertNotIn('id="case-create-page"', page)
             self.assertNotIn('id="case-title-input"', page)
-            self.assertIn('data-start-mode="upload"', page)
-            self.assertIn('data-start-mode="wizard"', page)
+            self.assertNotIn('data-start-mode="upload"', page)
+            self.assertNotIn('data-start-mode="wizard"', page)
             self.assertNotIn('id="materials-back"', page)
             self.assertNotIn('id="existing-offer-continue-row"', page)
-            self.assertIn('id="demo-documents-back"', page)
+            self.assertNotIn('id="case-create-dialog"', page)
             self.assertIn("Start a new case", page)
             self.assertNotIn("active_case_limit", page)
             self.assertNotIn('id="preparation-note"', page)
@@ -1212,72 +1181,24 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertNotIn('id="preparation-title"', demo_page)
         self.assertIn('body[data-demo-page="settlement"] #asset-analysis-back', demo_page)
         self.assertIn('showPreparation("demo");', demo_page)
-        file_manager_page = responses[3].text
-        self.assertIn('const demoFileManagerMode = window.location.pathname === "/demo/files";', file_manager_page)
-        self.assertIn('id="demo-case-navigation"', file_manager_page)
-        self.assertNotIn('id="demo-my-cases-link"', file_manager_page)
-        self.assertNotIn('id="demo-mediation-link"', file_manager_page)
-        self.assertIn('id="demo-file-management-link" class="demo-case-nav-link" href="/demo/files">Case file management</a>', file_manager_page)
-        self.assertEqual(len(re.findall(r'class="demo-case-nav-link"', file_manager_page)), 1)
-        self.assertIn('id="demo-file-manager"', file_manager_page)
-        self.assertIn('id="demo-case-files-input" type="file" accept=".pdf,.docx" multiple', file_manager_page)
-        self.assertIn("File contents stay in this browser only and are not uploaded.", file_manager_page)
-        self.assertIn('indexedDB.open("casework-demo-file-manager", 1)', file_manager_page)
-        self.assertIn('store.index("caseId").getAll(demoCaseFilesCaseId)', file_manager_page)
-        self.assertIn('store.put({', file_manager_page)
-        self.assertIn('store.delete(fileId)', file_manager_page)
-        self.assertIn('download.dataset.demoFileAction = "download"', file_manager_page)
-        self.assertNotIn('replace.dataset.demoFileAction', file_manager_page)
-        self.assertNotIn('demo-file-replace-input', file_manager_page)
-        self.assertNotIn('case-saved-files-refresh', file_manager_page)
-        self.assertIn('remove.dataset.demoFileAction = "delete"', file_manager_page)
-        self.assertIn('body[data-demo-page="files"] #account-dashboard > .dashboard-panel', file_manager_page)
-        self.assertIn('@media (max-width: 600px)', file_manager_page)
-        self.assertNotIn('id="demo-back-to-account"', file_manager_page)
-        self.assertIn('body[data-demo-page="settlement"] #asset-analysis-back', file_manager_page)
-        self.assertIn('body[data-demo-page="settlement"] .sample-analysis-notice', file_manager_page)
-        self.assertIn('body[data-demo-page="settlement"] .scenario-disclaimer', file_manager_page)
-        self.assertIn('@media (max-width: 360px)', file_manager_page)
-        self.assertNotIn('demoMediationLink', file_manager_page)
-        self.assertIn('demoFileManagementLink.setAttribute("aria-current", "page")', file_manager_page)
-        document_demo_page = responses[4].text
-        self.assertIn('const demoDocumentsMode = window.location.pathname === "/demo/documents";', document_demo_page)
-        self.assertIn('id="demo-file-input" type="file"', document_demo_page)
-        self.assertIn('id="demo-files-next" type="button" disabled', document_demo_page)
-        self.assertIn('id="demo-documents-back" data-demo-case-return href="/demo/start?source=demo1">Back to Asset Overview</a>', document_demo_page)
-        self.assertIn('document.querySelectorAll("[data-demo-case-return]")', document_demo_page)
-        self.assertIn("Only PDF and DOCX files are supported.", document_demo_page)
-        self.assertIn('window.location.assign(demoAssetOverviewUrl(demoCurrentCaseId))', document_demo_page)
         wizard_demo_page = responses[5].text
         self.assertNotIn('id="demo-wizard-back"', wizard_demo_page)
-        self.assertIn('id="wizard-back" type="button">Back</button>', wizard_demo_page)
-        self.assertIn('demoSource === "demo1"', wizard_demo_page)
-        self.assertIn('demoSource === "demo2"', wizard_demo_page)
+        self.assertNotIn('id="wizard-back"', wizard_demo_page)
+        self.assertIn('const demoSource = "demo1"', wizard_demo_page)
         self.assertIn('if (demoStartMode || demoMode || demoOnlyMode || demoSettlementCompletionMode || demoRejectionCompletionMode)', wizard_demo_page)
-        self.assertIn('id="wizard-filed-question"', wizard_demo_page)
-        self.assertIn('id="wizard-role-question" disabled', wizard_demo_page)
-        self.assertIn(
-            'id="wizard-unlock-status" role="status" aria-live="polite"',
-            wizard_demo_page,
-        )
-        self.assertIn("answer Yes to the filed-case question, then choose your role", wizard_demo_page)
-        self.assertIn("Your intake sections are open. Choose Dates, Finances, Issues, Agreements, or Review below.", wizard_demo_page)
-        self.assertIn('<dialog class="demo-wizard-dialog"', wizard_demo_page)
-        self.assertIn("wizardFiledDialog.addEventListener(\"cancel\", (event) => event.preventDefault())", wizard_demo_page)
-        self.assertIn('id="wizard-gated-content" hidden', wizard_demo_page)
+        self.assertNotIn('id="wizard-filed-question"', wizard_demo_page)
+        self.assertIn('id="wizard-role-question"', wizard_demo_page)
         self.assertIn('data-wizard-date="cohabitation"', wizard_demo_page)
         self.assertIn('data-wizard-date="marriage"', wizard_demo_page)
         self.assertIn('data-wizard-date="separation"', wizard_demo_page)
         self.assertIn('data-wizard-date="petition"', wizard_demo_page)
         self.assertIn('id="wizard-finance-list"', wizard_demo_page)
-        self.assertIn('id="wizard-issue-list"', wizard_demo_page)
-        self.assertIn('id="wizard-agreement-list"', wizard_demo_page)
-        self.assertIn('id="wizard-review-list"', wizard_demo_page)
-        self.assertIn('id="wizard-clear-dialog"', wizard_demo_page)
-        self.assertIn('id="wizard-finish" type="button" disabled>Next', wizard_demo_page)
+        self.assertNotIn('id="wizard-issue-list"', wizard_demo_page)
+        self.assertNotIn('id="wizard-agreement-list"', wizard_demo_page)
+        self.assertIn('id="wizard-finish" type="button" aria-describedby="wizard-finish-hint" disabled>Next', wizard_demo_page)
         self.assertIn('indexedDB.open(wizardDatabaseName, wizardDatabaseVersion)', wizard_demo_page)
         self.assertIn('wizardDatabaseName = "casework-wizard-intake"', wizard_demo_page)
-        self.assertIn("Restored the draft and attached files saved in this browser.", wizard_demo_page)
+        self.assertNotIn('type="file"', wizard_demo_page)
         wizard_change_handler = wizard_demo_page.split(
             "function handleWizardChange(event)", 1
         )[1].split("function addWizardEntry", 1)[0]

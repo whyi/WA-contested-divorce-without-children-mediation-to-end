@@ -18,11 +18,13 @@ from app.asset_mediation import (
 from app.asset_overview import OverviewScenarioExport
 from app.models import Case, Document, SettlementNegotiationAttempt
 import test_attachment_limits as quota_fixtures
+from test_documents import create_legacy_doc
 
 
 class AssetMediationTests(unittest.TestCase):
     def setUp(self) -> None:
         quota_fixtures.AttachmentLimitTests.setUp(self)
+        self.user.attempt_plan = "pro"
         for target in ("app.asset_mediation.storage", "app.main.storage"):
             item = patch(target, self.storage)
             item.start()
@@ -71,6 +73,70 @@ class AssetMediationTests(unittest.TestCase):
             self.user, self.db, overwrite,
         ))
 
+    def test_reopened_case_continues_within_plan_and_preserves_old_snapshot(self):
+        from app.case_lifecycle import close_case, CaseCloseRequest, reopen_case
+
+        self.user.attempt_plan = "essential"
+        self.send()
+        self.update("response", outcome="accepted")
+        self.update("complete", confirm=True)
+        attempt = self.db.scalar(select(SettlementNegotiationAttempt))
+        snapshot = deepcopy(attempt.frozen_snapshot_json)
+        locked_at = self.case.attempts_locked_at
+        reopen_case(self.case.id, self.user, self.db)
+        self.update("response_outcome", outcome="rejected")
+        result = self.update("continue")
+        self.assertEqual(result.attempt_ordinal, 2)
+        self.assertFalse(result.attempts_locked)
+        self.assertEqual(self.case.attempts_locked_at, locked_at)
+        self.assertEqual(attempt.frozen_snapshot_json, snapshot)
+        self.assertTrue(self.state(1).attempts_locked)
+        self.assertFalse(self.state(2).attempts_locked)
+        with self.assertRaises(HTTPException):
+            self.update("response_outcome", ordinal=1, outcome="accepted")
+        with self.assertRaises(HTTPException):
+            record_download(self.db, self.case, self.selection, "docx")
+        next_selection = self.selection.model_copy(update={"attempt_ordinal": 2})
+        record_download(self.db, self.case, next_selection, "docx")
+        record_download(self.db, self.case, next_selection, "xlsx")
+        self.update("sent", ordinal=2, selection=next_selection, confirm=True)
+        self.update("response", ordinal=2, outcome="rejected")
+        self.assertEqual(self.update("continue", ordinal=2).attempt_ordinal, 3)
+        self.user.attempt_plan = "essential"
+        self.db.commit()
+        close_case(self.case.id, CaseCloseRequest(), self.user, self.db)
+        reopen_case(self.case.id, self.user, self.db)
+        self.assertTrue(self.state(3).attempts_locked)
+
+    def test_reopened_case_cannot_continue_beyond_plan(self):
+        from app.case_lifecycle import reopen_case
+
+        self.user.attempt_plan = "free"
+        self.send()
+        self.update("response", outcome="accepted")
+        self.update("complete", confirm=True)
+        reopen_case(self.case.id, self.user, self.db)
+        self.update("response_outcome", outcome="counteroffer")
+        with self.assertRaises(HTTPException) as error:
+            self.update("continue")
+        self.assertEqual(error.exception.status_code, 403)
+        self.assertEqual(len(self.db.scalars(select(SettlementNegotiationAttempt)).all()), 1)
+
+    def test_reopened_stopped_case_can_continue_without_rewriting_response(self):
+        from app.case_lifecycle import reopen_case
+
+        self.send()
+        self.update("response", outcome="rejected", notes="Preserved")
+        self.update("stop", confirm=True)
+        original = deepcopy(self.case.metadata_json["asset_mediation"]["1"])
+        reopen_case(self.case.id, self.user, self.db)
+        with self.assertRaises(HTTPException) as error:
+            self.update("continue", notes="Replace")
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(self.case.metadata_json["asset_mediation"]["1"], original)
+        self.assertEqual(self.update("continue").attempt_ordinal, 2)
+        self.assertEqual(self.case.metadata_json["asset_mediation"]["1"], original)
+
     def test_delivery_requires_both_current_downloads_and_freezes_real_snapshot_idempotently(self):
         from fastapi import HTTPException
         with self.assertRaises(HTTPException) as error:
@@ -88,6 +154,22 @@ class AssetMediationTests(unittest.TestCase):
         self.assertIsNotNone(attempts[0].frozen_at)
         self.assertEqual(attempts[0].frozen_snapshot_json["case_profile"]["metadata"]["asset_overview"]["revision"], 1)
         self.assertFalse(attempts[0].frozen_snapshot_json["externally_sent"])
+
+    def test_delivery_captures_existing_manual_intake_in_frozen_profile_without_rewriting_it_later(self):
+        self.case.wizard_intake_json = {"finances":[
+            {"id":"manual", "kind":"asset", "description":"Entered savings",
+             "amount":"123.45", "acquired_date":"2022-01-01"},
+        ]}
+        self.db.commit()
+        self.send()
+        attempt = self.db.scalar(select(SettlementNegotiationAttempt))
+        captured = deepcopy(attempt.frozen_snapshot_json)
+        rows = captured["case_profile"]["metadata"]["asset_overview"]["overview"]["intake_assets"]
+        self.assertEqual((rows[0]["name"], rows[0]["amount_cents"], rows[0]["as_of_date"]),
+                         ("Entered savings", 12345, "2022-01-01"))
+        self.case.wizard_intake_json = {"finances":[]}
+        self.db.commit()
+        self.assertEqual(attempt.frozen_snapshot_json, captured)
 
     def test_changed_selection_resets_download_receipts_and_stale_values_cannot_be_sent(self):
         from fastapi import HTTPException
@@ -107,26 +189,61 @@ class AssetMediationTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 409)
         self.assertFalse(self.state().sent)
 
-    def test_free_response_persists_notes_but_cannot_create_second_attempt(self):
-        from fastapi import HTTPException
+    def test_plan_limits_preserve_work_and_block_creation(self):
+        self.user.attempt_plan = "essential"
         self.send()
-        saved = self.update("response", outcome="counteroffer", notes="Saved counteroffer notes")
-        self.assertEqual(saved.notes, "Saved counteroffer notes")
-        self.assertEqual(self.state().outcome, "counteroffer")
+        self.assertEqual(self.state().attempt_limit, 3)
+        for ordinal in range(1, 4):
+            self.update("response", ordinal=ordinal, outcome="rejected")
+            if ordinal == 3:
+                before = deepcopy(self.case.metadata_json)
+                with self.assertRaises(HTTPException) as error:
+                    self.update("continue", ordinal=ordinal)
+                self.assertEqual(error.exception.status_code, 403)
+                self.assertEqual(self.case.metadata_json, before)
+                self.assertEqual(len(self.db.scalars(select(SettlementNegotiationAttempt)).all()), 3)
+                break
+            self.assertEqual(self.update("continue", ordinal=ordinal).attempt_ordinal, ordinal + 1)
+            self.selection = self.selection.model_copy(update={"attempt_ordinal": ordinal + 1})
+            for format in ("docx", "xlsx"):
+                record_download(self.db, self.case, self.selection, format)
+            self.update("sent", ordinal=ordinal + 1, selection=self.selection, confirm=True)
+        self.user.attempt_plan = "pro"
+        self.db.commit()
+        self.assertEqual(self.state(3).attempt_limit, 10)
+        self.assertEqual(self.update("continue", ordinal=3).attempt_ordinal, 4)
+
+    def assert_limit_blocks_next(self, plan, ordinal):
+        self.user.attempt_plan = plan
+        self.send()
+        attempt = self.db.scalar(select(SettlementNegotiationAttempt))
+        attempt.attempt_ordinal = ordinal
+        state = self.state(1)
+        state.attempt_ordinal = ordinal
+        state.outcome = "counteroffer"
+        state.selection = self.selection.model_copy(update={"attempt_ordinal": ordinal})
+        from app.asset_mediation import _save
+        _save(self.case, state)
+        self.db.commit()
         with self.assertRaises(HTTPException) as error:
-            self.update("continue")
-        self.assertEqual(error.exception.status_code, 402)
+            self.update("continue", ordinal=ordinal)
+        self.assertEqual(error.exception.status_code, 403)
         self.assertEqual(len(self.db.scalars(select(SettlementNegotiationAttempt)).all()), 1)
+
+    def test_pro_tenth_attempt_blocks_eleventh(self):
+        self.assert_limit_blocks_next("pro", 10)
+
+    def test_free_attempt_blocks_second(self):
+        self.assert_limit_blocks_next("free", 1)
 
     def test_paid_continuation_creates_one_next_attempt_and_preserves_prior_response(self):
         self.send()
         self.update("response", outcome="counteroffer", notes="Received proposal " * 10)
-        with patch("app.asset_mediation.attachment_limit", return_value=100):
-            next_state = self.update("continue")
-            self.assertEqual(next_state.attempt_ordinal, 2)
-            self.assertEqual(next_state.notes, "Received proposal " * 10)
-            retry = self.update("continue")
-            self.assertEqual(retry.attempt_ordinal, 2)
+        next_state = self.update("continue")
+        self.assertEqual(next_state.attempt_ordinal, 2)
+        self.assertEqual(next_state.notes, "Received proposal " * 10)
+        retry = self.update("continue")
+        self.assertEqual(retry.attempt_ordinal, 2)
         attempts = self.db.scalars(select(SettlementNegotiationAttempt).order_by(SettlementNegotiationAttempt.attempt_ordinal)).all()
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[1].predecessor_id, attempts[0].id)
@@ -186,7 +303,7 @@ class AssetMediationTests(unittest.TestCase):
         self.assertEqual(self.update("response_outcome", outcome="rejected").outcome, "rejected")
         self.assertEqual(self.case.attempts_locked_at, locked_at)
         self.assertEqual(attempt.frozen_snapshot_json, snapshot)
-        for action in ("response", "continue", "sent"):
+        for action in ("response", "sent"):
             with self.assertRaises(HTTPException) as error:
                 self.update(action, outcome="accepted", confirm=True)
             self.assertEqual(error.exception.status_code, 409)
@@ -288,7 +405,7 @@ class AssetMediationTests(unittest.TestCase):
         snapshot = deepcopy(self.case.metadata_json)
         locked_at = self.case.attempts_locked_at
         reopen_case(self.case.id, self.user, self.db)
-        for action in ("response", "response_outcome", "counteroffer_details", "continue", "sent"):
+        for action in ("response", "response_outcome", "counteroffer_details", "sent"):
             with self.subTest(action=action), self.assertRaises(HTTPException) as error:
                 self.update(action, outcome="counteroffer", notes="Do not save", confirm=True)
             self.assertEqual(error.exception.status_code, 409)
@@ -299,24 +416,72 @@ class AssetMediationTests(unittest.TestCase):
         self.assertEqual(self.case.attempts_locked_at, locked_at)
         self.assertTrue(self.state().stopped)
 
-    def test_counteroffer_continuation_requires_150_trimmed_characters_or_saved_file(self):
+    def test_counteroffer_continuation_does_not_require_notes_or_attachment(self):
         self.send()
-        with patch("app.asset_mediation.attachment_limit", return_value=100):
-            for notes in ("", "a", "a" * 149, " " + "a" * 149 + " "):
-                self.update("response", outcome="counteroffer", notes=notes)
-                with self.assertRaises(HTTPException) as error:
-                    self.update("continue")
-                self.assertEqual(error.exception.status_code, 422)
-            self.update("response", outcome="counteroffer", notes=" " + "\U0001f600" * 150 + " ")
-            result = self.update("continue")
-            self.assertEqual(result.attempt_ordinal, 2)
+        self.update("response", outcome="counteroffer")
+        result = self.update("continue")
+        self.assertEqual(result.attempt_ordinal, 2)
+
+    def test_itemized_counteroffer_saves_separately_and_preserves_frozen_proposal(self):
+        row = {
+            "key": "category:Home equity", "name": "Home equity", "kind": "asset",
+            "category": "Home equity", "you_cents": 50000, "other_cents": 50000,
+            "amount_cents": 100000,
+        }
+        self.selection = OverviewScenarioExport.model_validate({
+            **self.selection.model_dump(mode="json"), "proposal_date": "2023-01-01",
+            "proposal_rows": [row],
+        })
+        self.send()
+        self.update("response", outcome="counteroffer", notes="Old notes remain")
+        attempt = self.db.scalar(select(SettlementNegotiationAttempt))
+        frozen = deepcopy(attempt.frozen_snapshot_json)
+        details = {"key": row["key"], "ownership": "Joint", "title_status": "joint",
+                   "you_cents": 25000, "other_cents": 75000, "amount_cents": 100000}
+        saved = self.update("counteroffer_row", counteroffer_row=details)
+        self.assertEqual(saved.counteroffer_rows[0].model_dump(), details)
+        self.assertEqual(saved.selection.proposal_rows[0].you_cents, 50000)
+        self.assertEqual(saved.notes, "Old notes remain")
+        self.assertEqual(attempt.frozen_snapshot_json, frozen)
+        with self.assertRaises(HTTPException):
+            self.update("response", outcome="accepted", counteroffer_row=details)
+        self.assertEqual(self.state().outcome, "counteroffer")
+        for invalid in (
+            {**details, "key": "category:Unknown"},
+            {**details, "you_cents": 25001},
+            {**details, "you_cents": -1, "other_cents": 100001},
+        ):
+            with self.assertRaises(HTTPException):
+                self.update("counteroffer_row", counteroffer_row=invalid)
+            self.assertEqual(self.state().counteroffer_rows[0].model_dump(), details)
+        self.update("continue")
+        self.assertEqual(self.state(1).counteroffer_rows[0].model_dump(), details)
+        with self.assertRaises(HTTPException):
+            self.update("counteroffer_row", ordinal=1, counteroffer_row=details)
+
+    def test_legacy_counteroffer_copies_reference_once_without_altering_old_proposal(self):
+        self.send()
+        self.update("response", outcome="counteroffer")
+        basis = [{"key":"category:Home equity", "name":"Home equity", "kind":"asset",
+                  "category":"Home equity", "you_cents":50000, "other_cents":50000,
+                  "amount_cents":100000}]
+        details = {"key":"category:Home equity", "you_cents":25000, "other_cents":75000,
+                   "amount_cents":100000, "ownership":None, "title_status":None}
+        with self.assertRaises(HTTPException):
+            self.update("counteroffer_row", counteroffer_row=details,
+                        counteroffer_basis=[{**basis[0], "key":"category:Unknown"}])
+        saved = self.update("counteroffer_row", counteroffer_row=details, counteroffer_basis=basis)
+        self.assertEqual(saved.counteroffer_basis[0].you_cents, 50000)
+        self.assertEqual(saved.selection.proposal_rows, [])
+        with self.assertRaises(HTTPException):
+            self.update("counteroffer_row", counteroffer_row=details, counteroffer_basis=basis)
+        self.assertEqual(self.state().counteroffer_rows[0].other_cents, 75000)
 
     def test_counteroffer_continuation_accepts_saved_file_without_long_notes(self):
         self.send()
         self.update("response", outcome="counteroffer", notes="a")
         self.upload(uuid4(), "Counteroffer.pdf", quota_fixtures.PDF)
-        with patch("app.asset_mediation.attachment_limit", return_value=100):
-            self.assertEqual(self.update("continue").attempt_ordinal, 2)
+        self.assertEqual(self.update("continue").attempt_ordinal, 2)
 
     def test_reopened_accepted_case_can_close_again_without_unlocking_attempts(self):
         from app.case_lifecycle import reopen_case
@@ -377,7 +542,7 @@ class AssetMediationTests(unittest.TestCase):
             self.assertTrue(result.attempts_locked)
             self.assertEqual(attempt.frozen_snapshot_json, snapshot)
             self.assertEqual(self.case.attempts_locked_at, locked_at)
-            for action in ("continue", "stop", "response", "sent"):
+            for action in ("stop", "response", "sent"):
                 with self.assertRaises(HTTPException):
                     self.update(action, outcome=outcome, confirm=True)
         self.assertEqual(len(self.db.scalars(select(SettlementNegotiationAttempt)).all()), 1)
@@ -440,7 +605,7 @@ class AssetMediationTests(unittest.TestCase):
         self.upload(added_id, "Revised.pdf", quota_fixtures.PDF)
         self.assertEqual(self.state().document_ids, [original_id, added_id])
         self.assertEqual(self.state().notes, "Revised counteroffer")
-        for action in ("continue", "sent", "response", "stop"):
+        for action in ("sent", "response", "stop"):
             with self.assertRaises(HTTPException):
                 self.update(action, outcome="counteroffer", confirm=True)
         self.assertEqual(attempt.frozen_snapshot_json, snapshot)
@@ -452,8 +617,7 @@ class AssetMediationTests(unittest.TestCase):
 
         self.send()
         self.update("response", outcome="rejected")
-        with patch("app.asset_mediation.attachment_limit", return_value=100):
-            self.update("continue")
+        self.update("continue")
         self.selection = self.selection.model_copy(update={"attempt_ordinal": 2})
         for format in ("docx", "xlsx"):
             record_download(self.db, self.case, self.selection, format)
@@ -549,9 +713,9 @@ class AssetMediationTests(unittest.TestCase):
 
         self.send()
         self.update("response", outcome="counteroffer")
-        for index in range(5):
+        for index in range(20):
             self.upload(uuid4(), f"Counteroffer {index}.pdf", quota_fixtures.PDF)
-        document_ids = self.state().document_ids
+        document_ids = self.state().document_ids[:5]
         self.update("response", outcome="accepted", document_ids=document_ids)
         self.update("complete", confirm=True)
         reopen_case(self.case.id, self.user, self.db)
@@ -559,12 +723,24 @@ class AssetMediationTests(unittest.TestCase):
         for filename, content, status in (
             ("Extra.pdf", quota_fixtures.PDF, 409),
             ("Invalid.txt", b"invalid", 415),
-            ("Oversized.pdf", b"%PDF-1.4" + b"x" * (2 * 1024 * 1024), 413),
+            ("Oversized.pdf", b"%PDF-1.4" + b"x" * (10 * 1024 * 1024), 413),
         ):
             with self.assertRaises(HTTPException) as error:
                 self.upload(uuid4(), filename, content)
             self.assertEqual(error.exception.status_code, status)
         self.assertEqual(self.state().document_ids, document_ids)
+
+    def test_counteroffer_upload_accepts_original_legacy_word_document(self):
+        self.send()
+        self.update("response", outcome="counteroffer")
+        document_id = uuid4()
+        content = create_legacy_doc()
+        response = self.upload(document_id, "Received.DOC", content)
+        document = self.db.get(Document, document_id)
+        self.assertEqual(document.extension, "doc")
+        self.assertEqual(document.media_type, "application/msword")
+        self.assertEqual(document.original_filename, "Received.DOC")
+        self.assertEqual(response["state"]["document_ids"], [str(document_id)])
 
     def test_counteroffer_upload_preserves_filename_and_links_file_with_retry_identity(self):
         self.send()
@@ -574,6 +750,7 @@ class AssetMediationTests(unittest.TestCase):
         for _ in range(2):
             response = self.upload(document_id, name, quota_fixtures.PDF)
             self.assertEqual(response["state"]["document_ids"], [str(document_id)])
+            self.assertEqual(response["state"]["attempt_limit"], 10)
         self.assertEqual(self.db.get(Document, document_id).original_filename, name)
         self.assertEqual(len(self.stored), 1)
         self.assertEqual(self.state().document_ids, [document_id])
@@ -614,8 +791,7 @@ class AssetMediationTests(unittest.TestCase):
         self.update("response", outcome="counteroffer")
         first_id = uuid4()
         self.upload(first_id, "Received.pdf", quota_fixtures.PDF)
-        for _ in range(4):
-            self.assertEqual(quota_fixtures.AttachmentLimitTests.upload(self).status_code, 201)
+        quota_fixtures.AttachmentLimitTests.fill(self, 4)
         second_id = uuid4()
         with self.assertRaises(HTTPException) as error:
             self.upload(second_id, "Received.pdf", quota_fixtures.PDF + b"new")

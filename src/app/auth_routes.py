@@ -39,7 +39,6 @@ from app.auth import (
     hash_password,
     hash_token,
     normalize_email,
-    normalize_email,
     random_token,
     validate_password,
     verify_password,
@@ -47,7 +46,6 @@ from app.auth import (
 )
 from app.config import Settings, get_settings
 from app.database import get_db
-from app.demo import DEMO_USERNAME, verify_demo_password
 from app.models import (
     AuthAuditEvent,
     AuthChallenge,
@@ -622,12 +620,6 @@ def available_authentication_providers() -> dict[str, bool]:
             and settings.google_client_id
             and settings.google_client_secret
         ),
-        "demo": bool(
-            settings.auth_enabled
-            and settings.auth_jwt_secret
-            and len(settings.auth_jwt_secret.encode()) >= 32
-            and settings.demo_mode_enabled
-        ),
     }
 
 
@@ -709,27 +701,18 @@ def login(
 ) -> dict:
     _require_secret_config()
     settings = get_settings()
-    demo_login = settings.demo_mode_enabled and payload.email.strip().casefold() == DEMO_USERNAME
-    identifier = DEMO_USERNAME if demo_login else payload.email
-    _rate_limit(db, request, "login", identifier)
-    if demo_login:
-        user = db.scalar(select(User).where(User.email == "demo@localhost.invalid"))
-    else:
-        try:
-            email = _login_email(payload.email)
-        except ValueError:
-            email = ""
-        user = db.scalar(select(User).where(User.email == email)) if email else None
+    _rate_limit(db, request, "login", payload.email)
+    try:
+        email = normalize_email(payload.email)
+    except ValueError:
+        email = ""
+    user = db.scalar(select(User).where(User.email == email)) if email else None
     if (
         user is None
         or user.status != "active"
         or user.password_hash is None
         or not _owner_beta_allows(user.email, settings)
-        or not (
-            verify_demo_password(payload.password, user.password_hash)
-            if demo_login
-            else verify_password(user.password_hash, payload.password)
-        )
+        or not verify_password(user.password_hash, payload.password)
     ):
         _audit(db, "login", "failure", user.id if user else None)
         db.commit()
@@ -873,13 +856,24 @@ def refresh(request: Request, response: Response, db: DbSession) -> dict:
 
 
 @router.post("/logout", status_code=204)
-def logout(request: Request, response: Response, db: DbSession) -> None:
-    _require_secret_config()
-    _require_csrf(request)
+def logout(request: Request, response: Response, db: DbSession) -> Response:
+    csrf_cookie = request.cookies.get(_CSRF_COOKIE)
+    csrf_header = request.headers.get("x-csrf-token")
+    csrf_valid = bool(
+        csrf_cookie
+        and csrf_header
+        and secrets.compare_digest(csrf_cookie, csrf_header)
+    )
     raw_token = request.cookies.get(_REFRESH_COOKIE)
-    if raw_token:
+    settings = get_settings()
+    secret_configured = bool(
+        settings.auth_enabled
+        and settings.auth_jwt_secret
+        and len(settings.auth_jwt_secret.encode()) >= 32
+    )
+    if csrf_valid and raw_token and secret_configured:
         try:
-            claims = verify_token(raw_token, get_settings(), "refresh")
+            claims = verify_token(raw_token, settings, "refresh")
             session_id = UUID(claims["sid"])
             session = db.get(AuthSession, session_id)
             if session is not None:
@@ -889,7 +883,12 @@ def logout(request: Request, response: Response, db: DbSession) -> None:
                 db.commit()
         except (ValueError, KeyError):
             db.rollback()
+        except SQLAlchemyError:
+            db.rollback()
+            logger.warning("Could not revoke the authentication session during logout.")
     clear_auth_cookies(response)
+    response.status_code = 204
+    return response
 
 
 @router.post("/password/forgot", status_code=202)

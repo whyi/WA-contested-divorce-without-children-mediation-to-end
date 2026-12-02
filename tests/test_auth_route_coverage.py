@@ -427,7 +427,7 @@ class AuthenticationRouteCoverageTests(unittest.TestCase):
             patch("app.auth_routes._audit") as audit,
         ):
             result = logout(request, response, db)
-        self.assertIsNone(result)
+        self.assertIs(result, response)
         self.assertEqual(session.revoke_reason, "logout")
         audit.assert_called_once()
         db.commit.assert_called_once_with()
@@ -450,6 +450,22 @@ class AuthenticationRouteCoverageTests(unittest.TestCase):
         ):
             logout(request, response, db)
         db.rollback.assert_called_once_with()
+        self.assertEqual(len(response.headers.getlist("set-cookie")), 3)
+
+    def test_logout_without_csrf_still_clears_cookies_without_revoking_server_session(self) -> None:
+        db = Mock()
+        request = self.request(
+            path="/api/auth/logout",
+            headers=[(b"cookie", b"auth_refresh=refresh-token")],
+        )
+        response = Response()
+        with patch("app.auth_routes.get_settings", return_value=self.settings):
+            result = logout(request, response, db)
+
+        self.assertIs(result, response)
+        self.assertEqual(response.status_code, 204)
+        db.get.assert_not_called()
+        db.commit.assert_not_called()
         self.assertEqual(len(response.headers.getlist("set-cookie")), 3)
 
     def test_clear_auth_cookies_uses_configured_security_attributes(self) -> None:

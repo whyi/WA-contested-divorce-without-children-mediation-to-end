@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from io import BytesIO
+from math import ceil, floor, log10
 import re
 from uuid import UUID
 
@@ -9,13 +10,26 @@ from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt, RGBColor
 from openpyxl import Workbook
+from openpyxl.chart import LineChart, Reference
+from openpyxl.chart.axis import DateAxis
+from openpyxl.chart.data_source import NumData, NumVal
+from openpyxl.chart.label import DataLabelList
+from openpyxl.chart.layout import Layout, ManualLayout
+from openpyxl.chart.legend import LegendEntry
+from openpyxl.chart.shapes import GraphicalProperties
+from openpyxl.chart.text import RichText
+from openpyxl.descriptors.nested import NestedSet
+from openpyxl.drawing.line import LineProperties
+from openpyxl.drawing.text import CharacterProperties, Paragraph, ParagraphProperties
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.formatting.rule import FormulaRule
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.datetime import to_excel
+from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.settlement_planning import SettlementScenarioResult
-from app.asset_overview import AssetOverview, OverviewScenarioExport
+from app.asset_overview import AssetOverview, OverviewScenarioExport, OverviewSnapshot
 
 
 PROPOSED_DISCLOSURE_LABEL = "PROPOSED DISCLOSURE — PENDING QUALIFIED COUNSEL REVIEW"
@@ -131,17 +145,222 @@ def _currency(cents: int) -> str:
     return f"${cents / 100:,.2f}"
 
 
+_XLSX_MONEY = '"$"#,##0.00;-"$"#,##0.00'
+
+
+def _snapshot_totals(snapshot: OverviewSnapshot) -> tuple[int, int]:
+    return (
+        sum(balance.you_cents for balance in snapshot.balances if balance.you_cents is not None),
+        sum(balance.other_cents for balance in snapshot.balances if balance.other_cents is not None),
+    )
+
+
+def _overview_timeline(
+    overview: AssetOverview, selection: OverviewScenarioExport,
+    start: OverviewSnapshot, end: OverviewSnapshot, proposal: tuple[int, int],
+) -> list[list[str | date | float | None]]:
+    dates = {start.date, end.date, *(snapshot.date for snapshot in overview.snapshots)}
+    dates.update(overview.dated_category_values)
+    for row in [*overview.intake_assets, *overview.document_assets]:
+        dates.update(row.comparison_values)
+        if observed := row.as_of_date or row.acquisition_date or row.transaction_date:
+            dates.add(observed)
+    milestones: dict[date, list[str]] = {}
+    for milestone in overview.milestones:
+        milestones.setdefault(milestone.date, []).append(milestone.label)
+    dates.update(milestones)
+    proposal_date = (selection.proposal_date or end.date) if selection.proposal_rows else None
+    if proposal_date is not None:
+        dates.add(proposal_date)
+    rows: list[list[str | date | float | None]] = []
+    for day in sorted(dates):
+        labels = list(milestones.get(day, ()))
+        totals = None
+        if day == start.date:
+            labels.append("Start date")
+            totals = _snapshot_totals(start)
+        if day == end.date:
+            labels.append("Division date")
+            totals = _snapshot_totals(end)
+        if totals is None:
+            try:
+                point, _ = selection.model_copy(update={"start_date":day, "end_date":day}).snapshots(overview)
+            except ValueError:
+                labels.append("Scenario balances unavailable")
+            else:
+                if point.balances:
+                    totals = _snapshot_totals(point)
+                else:
+                    labels.append("No dated scenario balances")
+        if day == proposal_date:
+            labels.append("Itemized proposal date")
+        you, other, combined = (
+            (totals[0] / 100, totals[1] / 100, sum(totals) / 100)
+            if totals is not None else (None, None, None)
+        )
+        rows.append([
+            day, you, other, combined, combined if day == start.date else None,
+            combined if day == end.date else None, sum(proposal) / 100 if day == proposal_date else None,
+            "; ".join(labels),
+        ])
+    return rows
+
+
+def _chart_tick_step(span: float) -> float:
+    target = span / 5
+    magnitude = 10 ** floor(log10(target))
+    for multiplier in (1, 2, 5, 10):
+        if multiplier * magnitude >= target:
+            return multiplier * magnitude
+    raise ValueError("Unable to calculate chart tick interval.")
+
+
+class _EndpointDateAxis(DateAxis):
+    # openpyxl's default descriptor discards the OOXML "none" tick-label setting.
+    tickLblPos = NestedSet(values=("high", "low", "nextTo", "none"), allow_none=True)
+    __elements__ = DateAxis.__elements__
+    __nested__ = DateAxis.__nested__
+
+
+def _append_overview_chart(sheet: Worksheet, rows: list[list[str | date | float | None]]) -> None:
+    dates = [value for row in rows if isinstance(value := row[0], date)]
+    if not dates or len(dates) != len(rows):
+        raise ValueError("Timeline chart requires a date for every row.")
+    first_date, last_date = min(dates), max(dates)
+    amounts = [value for row in rows for value in row[1:7] if isinstance(value, (int, float))]
+    y_min, y_max = min([0, *amounts]), max([0, *amounts])
+    if y_min == y_max:
+        y_max = y_min + 1
+    span = y_max - y_min
+    step = span / min(5, max(1, round(span * 100)))
+    date_serials = [to_excel(day) for day in dates]
+    x_min, x_max = min(date_serials), max(date_serials)
+    padding = max(1, ceil((x_max - x_min) * 0.07))
+    x_min = max(to_excel(date.min), x_min - padding)
+    x_max = min(to_excel(date.max), x_max + padding)
+    if x_min == x_max:
+        if x_max < to_excel(date.max):
+            x_max += 1
+        else:
+            x_min -= 1
+    sheet.append([])
+    sheet.append(["Full timeline — saved scenario balances and selected dates"])
+    sheet.cell(sheet.max_row, 1).font = Font(bold=True, color="183F34", size=13)
+    sheet.append(["Markers show the combined balances on the selected dates. The proposal marker uses itemized totals, not the scenario."])
+    sheet.merge_cells(start_row=sheet.max_row, start_column=1, end_row=sheet.max_row, end_column=7)
+    sheet.append(["The supporting table below the chart lists milestone names. Unresolved balances are blank; carried-forward values are not new valuations."])
+    sheet.merge_cells(start_row=sheet.max_row, start_column=1, end_row=sheet.max_row, end_column=7)
+    anchor = sheet.max_row + 2
+    header = anchor + 25
+    headers = ("Date", "You", "Other party", "Combined", "Start date", "Division date", "Proposal total", "Milestones and notes")
+    for column, title in enumerate(headers, 1):
+        sheet.cell(header, column, title).font = Font(bold=True)
+    helper_column = 16
+    sheet.cell(header, helper_column, "Timeline dates")
+    sheet.column_dimensions[get_column_letter(helper_column)].hidden = True
+    for row_number, values in enumerate(rows, header + 1):
+        if values[0] in (first_date, last_date):
+            sheet.cell(row_number, helper_column, y_min)
+        for column, value in enumerate(values, 1):
+            cell = sheet.cell(row_number, column, value)
+            if column == 1:
+                cell.number_format = "yyyy-mm-dd"
+            elif column <= 7:
+                cell.number_format = _XLSX_MONEY
+            elif value is not None:
+                cell.data_type = "s"
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+                if len(str(value)) > 30:
+                    sheet.row_dimensions[row_number].height = 30
+    chart = LineChart()
+    chart.title = "Net assets across the timeline"
+    chart.y_axis.title = "Net assets (USD)"
+    chart.y_axis.numFmt = '"$"#,##0.00;-"$"#,##0.00'
+    chart.y_axis.delete = False
+    chart.y_axis.tickLblPos = "nextTo"
+    chart.y_axis.majorTickMark = "out"
+    chart.y_axis.spPr = GraphicalProperties(ln=LineProperties(solidFill="000000"))
+    chart.y_axis.txPr = RichText(p=[Paragraph(
+        pPr=ParagraphProperties(defRPr=CharacterProperties(solidFill="000000", sz=1000)),
+    )])
+    chart.y_axis.scaling.min, chart.y_axis.scaling.max = y_min, y_max
+    chart.y_axis.majorUnit = step
+    chart.y_axis.crosses = "min"
+    chart.x_axis = _EndpointDateAxis(
+        crossAx=chart.y_axis.axId, axId=500, axPos="b", baseTimeUnit="days",
+        numFmt="yyyy-mm-dd", tickLblPos="none", majorTickMark="out",
+        majorTimeUnit="days", majorUnit=max(1, ceil(_chart_tick_step(x_max - x_min))),
+        crosses="min",
+    )
+    chart.x_axis.scaling.min, chart.x_axis.scaling.max = x_min, x_max
+    chart.y_axis.crossAx = chart.x_axis.axId
+    chart.x_axis.title = "Date"
+    chart.width, chart.height = 27, 12
+    chart.layout = Layout(manualLayout=ManualLayout(
+        layoutTarget="inner", xMode="edge", yMode="edge", x=0.20, y=0.14, w=0.76, h=0.58,
+    ))
+    chart.legend.position = "b"
+    chart.legend.layout = Layout(manualLayout=ManualLayout(
+        xMode="edge", yMode="edge", x=0.05, y=0.90, w=0.90, h=0.07,
+    ))
+    chart.legend.overlay = False
+    chart.display_blanks = "gap"
+    chart.visible_cells_only = False
+    last = header + len(rows)
+    styles = [
+        ("207567", "circle"), ("385C95", "circle"), ("303B45", "circle"),
+        ("307E38", "diamond"), ("BA511A", "triangle"), ("853481", "square"),
+    ]
+    for column, (color, marker) in enumerate(styles, 2):
+        if column >= 5 and not any(row[column - 1] is not None for row in rows):
+            continue
+        chart.add_data(Reference(sheet, min_col=column, min_row=header, max_row=last), titles_from_data=True)
+        series = chart.series[-1]
+        if column >= 5:
+            series.graphicalProperties.line.noFill = True
+        else:
+            series.graphicalProperties.line.solidFill = color
+        series.marker.symbol = marker
+        series.marker.size = 9 if column >= 5 else 4
+        series.marker.graphicalProperties.solidFill = color
+        series.marker.graphicalProperties.line.solidFill = color
+    chart.add_data(Reference(sheet, min_col=helper_column, min_row=header, max_row=last), titles_from_data=True)
+    date_series = chart.series[-1]
+    date_series.graphicalProperties.line.noFill = True
+    date_series.marker.symbol = "none"
+    date_series.dLbls = DataLabelList(
+        showCatName=True, showVal=False, showSerName=False, showLegendKey=False,
+        numFmt="yyyy-mm-dd", dLblPos="b",
+    )
+    chart.legend.legendEntry = [LegendEntry(idx=len(chart.series) - 1, delete=True)]
+    chart.set_categories(Reference(sheet, min_col=1, min_row=header + 1, max_row=last))
+    for series in chart.series:
+        series.cat.numRef.numCache = NumData(
+            formatCode="yyyy-mm-dd", ptCount=len(date_serials),
+            pt=[NumVal(idx=index, v=value) for index, value in enumerate(date_serials)],
+        )
+    sheet.add_chart(chart, f"A{anchor}")
+
+
 def render_overview_scenario_draft(
     overview: AssetOverview, selection: OverviewScenarioExport, format: str,
 ) -> bytes:
     start, end = selection.snapshots(overview)
-    start_you = sum(balance.you_cents for balance in start.balances if balance.you_cents is not None)
-    start_other = sum(balance.other_cents for balance in start.balances if balance.other_cents is not None)
-    end_you = sum(balance.you_cents for balance in end.balances if balance.you_cents is not None)
-    end_other = sum(balance.other_cents for balance in end.balances if balance.other_cents is not None)
+    start_you, start_other = _snapshot_totals(start)
+    end_you, end_other = _snapshot_totals(end)
     change = end_you + end_other - start_you - start_other
     proposed_you = start_you + (change * selection.community_share_bps + 5000) // 10000
     proposed_other = end_you + end_other - proposed_you
+    itemized = bool(selection.proposal_rows)
+    proposal_rows = [row.model_dump() for row in selection.proposal_rows] or [
+        {"name": balance.category, "kind": "liability" if balance.category == "Debt" else "asset",
+         "category": balance.category, "description": "", "ownership": None, "title_status": None, "observed_date": None,
+         "you_cents": balance.you_cents, "other_cents": balance.other_cents}
+        for balance in end.balances
+    ]
+    actual_you = sum(row["you_cents"] for row in proposal_rows)
+    actual_other = sum(row["other_cents"] for row in proposal_rows)
+    proposal_date = selection.proposal_date or selection.end_date
     summary = [
         ("Start date", selection.start_date.isoformat()),
         ("Division date", selection.end_date.isoformat()),
@@ -152,9 +371,18 @@ def render_overview_scenario_draft(
         ("Illustrative net to you", _currency(proposed_you)),
         ("Illustrative net to other party", _currency(proposed_other)),
     ]
+    if itemized:
+        summary.extend([
+            ("Itemized proposal date", proposal_date.isoformat()),
+            ("Itemized proposal net to you", _currency(actual_you)),
+            ("Itemized proposal net to other party", _currency(actual_other)),
+        ])
     explanation = (
         "Start-date balances are baselines. The selected share applies only to the change "
-        "in combined net assets. These are discussion assumptions, not legal classifications "
+        "in combined net assets and is illustrative only. "
+        + ("The proposed allocations are the itemized comparison values below. " if itemized
+           else "This older selection did not save an itemized proposal; the saved balances are reference values only. ")
+        + "These are discussion assumptions, not legal classifications "
         "of separate or community property. Party names, caption and final agreement terms "
         "must be completed and reviewed before use. This draft download does not finalize "
         "the attempt or send a proposal."
@@ -163,8 +391,25 @@ def render_overview_scenario_draft(
         document = _mediation_offer_document(MediationOfferTerms(
             offer_from="[Proposing party name]", offer_to="[Other party name]",
             effective_date=selection.end_date,
-            terms=[explanation, f"Proposed net balances: {_currency(proposed_you)} to the proposing party and {_currency(proposed_other)} to the other party."],
+            terms=[explanation, (
+                f"Itemized proposed net balances: {_currency(actual_you)} to the proposing party and {_currency(actual_other)} to the other party."
+                if itemized else f"Illustrative net balances: {_currency(proposed_you)} to the proposing party and {_currency(proposed_other)} to the other party."
+            )],
         ))
+        document.add_heading(f"{'Itemized proposal' if itemized else 'Saved comparison reference'} — {proposal_date.isoformat()}", 1)
+        proposal_table = document.add_table(rows=1, cols=7)
+        proposal_table.style = "Table Grid"
+        for cell, value in zip(proposal_table.rows[0].cells, (
+            "Asset or debt", "Category", "Description", "Names on title or account",
+            "Title status", "You", "Other party",
+        ), strict=True):
+            cell.text = value
+        for item in proposal_rows:
+            for cell, value in zip(proposal_table.add_row().cells, (
+                item["name"], item["category"], item["description"], item["ownership"] or "",
+                item["title_status"] or "", _currency(item["you_cents"]), _currency(item["other_cents"]),
+            ), strict=True):
+                cell.text = value
         document.add_heading("Selected date-range scenario", 1)
         document.add_paragraph(explanation)
         for label, value in summary:
@@ -201,7 +446,7 @@ def render_overview_scenario_draft(
             ])
             schedule.cell(schedule.max_row, 2).data_type = "s"
             for column in (3, 4):
-                schedule.cell(schedule.max_row, column).number_format = '"$"#,##0.00;-"$"#,##0.00'
+                schedule.cell(schedule.max_row, column).number_format = _XLSX_MONEY
     details = workbook.create_sheet("Selected scenario")
     details.append(["UNSIGNED DISCUSSION DRAFT"])
     details.append([PROPOSED_DISCLOSURE_LABEL])
@@ -209,12 +454,62 @@ def render_overview_scenario_draft(
     details.append([explanation])
     for row in summary:
         details.append(row)
+    proposal = workbook.create_sheet("Itemized proposal" if itemized else "Comparison reference")
+    proposal.append(["Date", "Asset or debt", "Type", "Category", "Description",
+                     "Names on title or account", "Title status", "You", "Other party", "Combined", "Observed date"])
+    for item in proposal_rows:
+        proposal.append([
+            proposal_date.isoformat(), item["name"], item["kind"], item["category"],
+            item["description"], item["ownership"] or "", item["title_status"] or "",
+            item["you_cents"] / 100, item["other_cents"] / 100,
+            (item["you_cents"] + item["other_cents"]) / 100,
+            item["observed_date"].isoformat() if item["observed_date"] else None,
+        ])
+        for column in range(1, 8):
+            proposal.cell(proposal.max_row, column).data_type = "s"
+        for column in range(8, 11):
+            proposal.cell(proposal.max_row, column).number_format = _XLSX_MONEY
+    proposal.append(["Total", *([None] * 6), actual_you / 100, actual_other / 100, (actual_you + actual_other) / 100])
+    for column in range(8, 11):
+        proposal.cell(proposal.max_row, column).number_format = _XLSX_MONEY
+        proposal.cell(proposal.max_row, column).font = Font(bold=True)
+
+    schedule.append([])
+    schedule.append(["Source", "Category balances used at the scenario start and division dates; sum each party column for that date."])
+    schedule.append(["Start-date combined", _currency(start_you + start_other)])
+    schedule.append(["Division-date combined", _currency(end_you + end_other)])
+    details.append([])
+    details.append([
+        "Combined net change calculation",
+        f"{_currency(end_you + end_other)} division total minus {_currency(start_you + start_other)} start total = {_currency(change)}.",
+    ])
+    details.append([
+        "Illustrative allocation calculation",
+        f"You: {_currency(start_you)} start balance plus {selection.community_share_bps / 100:g}% of {_currency(change)} "
+        f"(rounded to cents) = {_currency(proposed_you)}. Other party: division total minus your result = {_currency(proposed_other)}.",
+    ])
+    proposal.append([])
+    proposal.append([
+        "Source",
+        f"Saved itemized comparison as of {proposal_date.isoformat()}; Observed date shows each recorded balance date when known."
+        if itemized else f"Reference only: scenario category balances used at the division date ({proposal_date.isoformat()}).",
+    ])
+    proposal.append(["Total calculation", "Combined = You + Other party per row. Totals sum those rows; the scenario share does not set these amounts."])
+    timeline = _overview_timeline(overview, selection, start, end, (actual_you, actual_other))
     for sheet in workbook:
         sheet.freeze_panes = "A2"
-        for column in ("A", "B", "C", "D"):
-            sheet.column_dimensions[column].width = 32
+        for column in range(1, 12):
+            sheet.column_dimensions[get_column_letter(column)].width = 32 if column <= 2 else 25
+        for row in sheet.iter_rows(min_col=2, max_col=2):
+            cell = row[0]
+            if isinstance(cell.value, str) and len(cell.value) > 40 and sheet.cell(cell.row, 3).value is None:
+                sheet.merge_cells(start_row=cell.row, start_column=2, end_row=cell.row, end_column=7)
+                cell.alignment = Alignment(wrap_text=True, vertical="center")
+                sheet.row_dimensions[cell.row].height = 30
         for cell in sheet[1]:
-            cell.font = Font(bold=True)
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="183F34")
+        _append_overview_chart(sheet, timeline)
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()

@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.attempt_finalization import is_finalized
+from app.attempt_credits import require_attempt_within_plan
 from app.auth_routes import require_current_user
 from app.config import get_settings
 from app.database import get_db
@@ -59,7 +60,7 @@ from app.settlement_routes import (
     _lock_case,
     _prepare_attempt_offer_export,
 )
-from app.case_lifecycle import close_case_record
+from app.case_lifecycle import attempt_is_locked, close_case_record, require_attempts_editable
 from app.storage import ObjectStorage
 from app.attachment_limits import enforce_attachment_quota
 from app.validation import UploadValidationError, validate_upload
@@ -79,8 +80,8 @@ ATTACHMENT_TYPES = {
     "sent_xlsx": {"xlsx"},
     "modified_docx": {"docx"},
     "modified_xlsx": {"xlsx"},
-    "counteroffer": {"docx", "xlsx", "pdf"},
-    "accepted_offer": {"docx", "xlsx", "pdf"},
+    "counteroffer": {"doc", "docx", "xlsx", "pdf"},
+    "accepted_offer": {"doc", "docx", "xlsx", "pdf"},
 }
 
 
@@ -97,7 +98,7 @@ class OfferResponseAttachmentRead(BaseModel):
         "modified_source_xlsx",
     ]
     filename: str
-    extension: Literal["docx", "xlsx", "pdf"]
+    extension: Literal["doc", "docx", "xlsx", "pdf"]
     size_bytes: int
 
 
@@ -424,9 +425,7 @@ def _read_response(
         ]
     attempt = _attempt_for_selection(db, selection)
     case = db.get(Case, selection.case_id)
-    attempts_locked = isinstance(
-        getattr(case, "attempts_locked_at", None), datetime
-    )
+    attempts_locked = bool(case and attempt_is_locked(case, attempt.attempt_ordinal if attempt else None))
     proposal_issued_at = getattr(attempt, "proposal_issued_at", None)
     proposal_terms = getattr(attempt, "proposal_terms_json", None)
     proposal_scenario_result = getattr(attempt, "proposal_scenario_result_json", None)
@@ -446,37 +445,14 @@ def _read_response(
     else:
         scenario_result = selection.scenario_result_json
     kinds = {item["kind"] for item in attachments}
-    sent_documents_complete = (
-        {"modified_docx", "modified_xlsx"}.issubset(kinds)
-        if attempt is not None
-        and attempt.editable_state_json.get("sent_offer_mode") == "modified"
-        else {"sent_docx", "sent_xlsx"}.issubset(kinds)
-    )
-    required_sent_kinds = (
-        {"modified_docx", "modified_xlsx"}
-        if attempt is not None
-        and attempt.editable_state_json.get("sent_offer_mode") == "modified"
-        else {"sent_docx", "sent_xlsx"}
-    )
-    attachment_rows = {
-        item.kind: item
-        for item, _document in rows
-        if item.kind in required_sent_kinds
-    }
     downloaded_formats = getattr(proposal_version, "downloaded_formats", []) or []
     if not isinstance(downloaded_formats, list):
         downloaded_formats = []
-    proposal_updated_at = getattr(proposal_version, "updated_at", None)
-    sent_documents_current = bool(
-        sent_documents_complete
-        and {"docx", "xlsx"}.issubset(downloaded_formats)
-        and proposal_updated_at is not None
-        and required_sent_kinds.issubset(attachment_rows)
-        and all(
-            attachment_rows[kind].created_at >= proposal_updated_at
-            for kind in required_sent_kinds
-        )
+    sent_documents_complete = bool(
+        getattr(attempt, "sent_confirmed_at", None)
+        or {"docx", "xlsx"}.issubset(downloaded_formats)
     )
+    sent_documents_current = sent_documents_complete
     has_next_attempt = False
     if attempt is not None:
         has_next_attempt = db.scalar(
@@ -723,16 +699,8 @@ def _frozen_attempt_snapshot(
     proposal_terms = getattr(attempt, "proposal_terms_json", None)
     if proposal_terms is not None:
         snapshot["proposal_terms"] = deepcopy(proposal_terms)
-    snapshot["sent_attachments"] = [
-        item.model_dump(mode="json")
-        for item in current.attachments
-        if item.kind
-        in (
-            {"modified_docx", "modified_xlsx"}
-            if attempt.editable_state_json.get("sent_offer_mode") == "modified"
-            else {"sent_docx", "sent_xlsx"}
-        )
-    ]
+    # Delivery now refers to the downloaded proposal, not legacy uploads.
+    snapshot["sent_attachments"] = []
     if is_finalized(attempt):
         snapshot["finalization"] = {
             "finalized_at": attempt.finalized_at.isoformat(),
@@ -762,7 +730,12 @@ def _authorized_selection(
         write=write,
         allow_locked_attempts=allow_locked_attempts,
     )
-    return case, _selection(db, case_id, selection_id)
+    selection = _selection(db, case_id, selection_id)
+    if write and not allow_locked_attempts:
+        attempt = _attempt_for_selection(db, selection)
+        if attempt is not None:
+            require_attempts_editable(case, attempt.attempt_ordinal)
+    return case, selection
 
 
 def _modified_offer_documents(
@@ -861,6 +834,11 @@ def complete_accepted_case(
         allow_locked_attempts=True,
     )
     case = _lock_case(db, case_id)
+    if (getattr(case, "metadata_json", None) or {}).get("reopened_attempt_floor") is not None:
+        attempt = _attempt_for_selection(db, selection)
+        latest = latest_attempt(db, case_id)
+        if attempt is None or latest is None or attempt.id != latest.id:
+            raise HTTPException(status_code=409, detail="Only the current attempt can complete this case.")
     current = _read_response(
         db,
         selection,
@@ -1246,7 +1224,7 @@ def confirm_offer_sent(
     if not current.sent_documents_complete or not current.sent_documents_current:
         raise HTTPException(
             status_code=409,
-            detail="Download both current drafts and attach the exact final DOCX and XLSX before confirming that you sent them.",
+            detail="Download both current proposal documents before confirming that you sent them.",
         )
     if attempt is None or response_record is None:
         raise HTTPException(status_code=409, detail="Negotiation attempt is unavailable.")
@@ -1264,13 +1242,6 @@ def confirm_offer_sent(
             },
         )
     _require_current_attempt_revisions(case, attempt)
-    if attempt.editable_state_json.get("sent_offer_mode") == "modified":
-        if not attempt.editable_state_json.get("modified_offer_reviewed"):
-            raise HTTPException(
-                status_code=409,
-                detail="Review and accept the parsed modified-offer fields before confirming that you sent them.",
-            )
-        _parse_current_modified_offer(db, selection, response_record, attempt)
     confirmed_at = datetime.now(UTC)
     attempt.frozen_snapshot_json = _frozen_attempt_snapshot(
         attempt,
@@ -1298,7 +1269,6 @@ def confirm_offer_sent(
     )
 
 
-@router.post("/attachments/{kind}", response_model=OfferResponseRead, status_code=201)
 async def upload_offer_response_attachment(
     case_id: UUID,
     selection_id: UUID,
@@ -1388,6 +1358,7 @@ async def upload_offer_response_attachment(
         db.flush()
 
     media_type = {
+        "doc": "application/msword",
         "docx": DOCX_MEDIA_TYPE,
         "xlsx": XLSX_MEDIA_TYPE,
         "pdf": PDF_MEDIA_TYPE,
@@ -1510,7 +1481,7 @@ def reset_accepted_response(
     state = read_state(db, case, attempt.attempt_ordinal)
     state.sent = True
     state.outcome = None
-    state.completed = state.completed or case.attempts_locked_at is not None
+    state.completed = state.completed or attempt_is_locked(case, attempt.attempt_ordinal)
     if not state.sent_filenames:
         state.sent_filenames = [
             item.filename for item in current.attachments if item.kind in {"sent_docx", "sent_xlsx"}
@@ -1546,7 +1517,7 @@ def update_offer_response(
         db, selection, response_record
     )
     if not current.sent_documents_complete:
-        raise HTTPException(status_code=409, detail="Attach the final sent DOCX and XLSX before choosing an outcome.")
+        raise HTTPException(status_code=409, detail="Download the current proposal documents before choosing an outcome.")
     attempt = _attempt_for_selection(db, selection)
     if response_record is None or attempt is None:
         raise HTTPException(status_code=409, detail="Offer response record is unavailable.")
@@ -1687,7 +1658,7 @@ def continue_offer_response(
         db, selection, response_record
     )
     if not current.sent_documents_complete:
-        raise HTTPException(status_code=409, detail="Attach the final sent DOCX and XLSX before continuing.")
+        raise HTTPException(status_code=409, detail="Download the current proposal documents before continuing.")
     if not current.sent_confirmed:
         raise HTTPException(
             status_code=409,
@@ -1695,15 +1666,6 @@ def continue_offer_response(
         )
     if current.outcome is None:
         raise HTTPException(status_code=409, detail="Choose a response outcome before continuing.")
-    if (
-        current.outcome == "counteroffer"
-        and not current.counteroffer_attachment_present
-        and current.counteroffer is None
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="Attach the received counteroffer or record its values before continuing.",
-        )
     attempt = _attempt_for_selection(db, selection)
     if attempt is None or response_record is None or attempt.frozen_at is None:
         raise HTTPException(status_code=409, detail="The negotiation attempt is not frozen and cannot continue.")
@@ -1715,6 +1677,7 @@ def continue_offer_response(
             )
         )
         if next_attempt is None:
+            require_attempt_within_plan(user, attempt.attempt_ordinal + 1)
             next_selection = SettlementScenarioSelection(
                 id=uuid4(),
                 case_id=case.id,

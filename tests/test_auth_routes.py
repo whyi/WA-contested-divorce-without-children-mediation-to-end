@@ -627,7 +627,6 @@ class AuthenticationRouteTests(unittest.TestCase):
     def test_authentication_routes_fail_closed_when_disabled(self) -> None:
         disabled = Settings(
             auth_enabled=False,
-            demo_mode_enabled=False,
             auth_jwt_secret=None,
         )
         with patch("app.auth_routes.get_settings", return_value=disabled):
@@ -641,14 +640,13 @@ class AuthenticationRouteTests(unittest.TestCase):
     def test_google_provider_is_reported_unavailable_when_auth_is_disabled(self) -> None:
         disabled = Settings(
             auth_enabled=False,
-            demo_mode_enabled=False,
             auth_jwt_secret=None,
         )
         with patch("app.auth_routes.get_settings", return_value=disabled):
             response = TestClient(app).get("/api/auth/providers")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"google": False, "demo": False})
+        self.assertEqual(response.json(), {"google": False})
 
     def test_google_provider_is_reported_available_when_fully_configured(self) -> None:
         settings = Settings(
@@ -661,7 +659,7 @@ class AuthenticationRouteTests(unittest.TestCase):
             response = TestClient(app).get("/api/auth/providers")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"google": True, "demo": False})
+        self.assertEqual(response.json(), {"google": True})
 
     def test_logout_http_response_revokes_session_and_clears_cookies(self) -> None:
         settings = Settings(
@@ -712,7 +710,8 @@ class AuthenticationRouteTests(unittest.TestCase):
             else:
                 app.dependency_overrides[get_db] = original_db_override
 
-        self.assertEqual(csrf_rejected.status_code, 403)
+        self.assertEqual(csrf_rejected.status_code, 204)
+        self.assertEqual(len(csrf_rejected.headers.get_list("set-cookie")), 3)
         self.assertEqual(response.status_code, 204)
         self.assertEqual(response.content, b"")
         self.assertEqual(session.revoke_reason, "logout")
@@ -818,91 +817,6 @@ class AuthenticationRouteTests(unittest.TestCase):
         self.assertIn("auth_refresh=", response.headers["set-cookie"])
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.headers["referrer-policy"], "no-referrer")
-
-    def test_demo_provider_is_reported_available_only_in_demo_mode(self) -> None:
-        settings = Settings(
-            auth_enabled=True,
-            auth_jwt_secret="local-demo-signing-key-that-is-long-enough",
-            demo_mode_enabled=True,
-        )
-        with patch("app.auth_routes.get_settings", return_value=settings):
-            response = TestClient(app).get("/api/auth/providers")
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"google": False, "demo": True})
-
-    def test_demo_login_accepts_demo_credentials_only_when_demo_mode_is_enabled(self) -> None:
-        settings = Settings(
-            auth_enabled=True,
-            auth_jwt_secret="local-demo-signing-key-that-is-long-enough",
-            demo_mode_enabled=True,
-        )
-        user = Mock(status="active", password_hash="hashed-demo", mfa_enabled=False)
-        db = Mock()
-        db.scalar.return_value = user
-        request = Request(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/api/auth/login",
-                "headers": [],
-                "client": ("127.0.0.1", 12345),
-            }
-        )
-        response = Response()
-
-        with (
-            patch("app.auth_routes.get_settings", return_value=settings),
-            patch("app.auth_routes._rate_limit"),
-            patch("app.auth_routes.verify_demo_password", return_value=True) as verify_demo,
-            patch("app.auth_routes.verify_password") as verify_password,
-            patch("app.auth_routes._finish_login", return_value={"session_id": "demo-session"}),
-        ):
-            result = login(
-                LoginRequest(email="demo", password="demo"),
-                request,
-                response,
-                db,
-            )
-
-        self.assertEqual(result, {"session_id": "demo-session"})
-        verify_demo.assert_called_once_with("demo", "hashed-demo")
-        verify_password.assert_not_called()
-
-    def test_demo_login_rejects_an_incorrect_password(self) -> None:
-        settings = Settings(
-            auth_enabled=True,
-            auth_jwt_secret="local-demo-signing-key-that-is-long-enough",
-            demo_mode_enabled=True,
-        )
-        user = Mock(status="active", password_hash="hashed-demo", mfa_enabled=False)
-        db = Mock()
-        db.scalar.return_value = user
-        request = Request(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/api/auth/login",
-                "headers": [],
-                "client": ("127.0.0.1", 12345),
-            }
-        )
-
-        with (
-            patch("app.auth_routes.get_settings", return_value=settings),
-            patch("app.auth_routes._rate_limit"),
-            patch("app.auth_routes.verify_demo_password", return_value=False),
-            self.assertRaises(HTTPException) as raised,
-        ):
-            login(
-                LoginRequest(email="demo", password="wrong"),
-                request,
-                Response(),
-                db,
-            )
-
-        self.assertEqual(raised.exception.status_code, 401)
-        self.assertEqual(raised.exception.detail, "Invalid email or password.")
 
     def test_mfa_challenge_is_sent_in_the_request_body_not_the_url(self) -> None:
         operation = app.openapi()["paths"]["/api/auth/mfa/totp/verify"]["post"]

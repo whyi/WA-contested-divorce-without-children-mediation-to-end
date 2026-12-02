@@ -35,7 +35,7 @@ locals {
     { name = "CASE_MATERIALS_ENABLED", value = "true" },
     { name = "DEMO_MODE_ENABLED", value = "false" },
     { name = "MAX_PDF_PAGES", value = "200" },
-    { name = "MAX_UPLOAD_BYTES", value = "2097152" },
+    { name = "MAX_UPLOAD_BYTES", value = "10485760" },
     { name = "OWNER_BETA_ENABLED", value = "true" },
     { name = "OWNER_BETA_FIXTURE_RESET_ENABLED", value = "true" },
     { name = "OWNER_BETA_FIXTURE_DATABASE_HOST_PREFIX", value = local.name },

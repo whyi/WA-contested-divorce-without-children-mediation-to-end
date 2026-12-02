@@ -519,6 +519,31 @@ class FinalizationReadModelTests(unittest.TestCase):
         self.assertEqual(snapshot["finalization"]["version_ordinal"], 2)
         self.assertEqual(snapshot["finalization"]["snapshot_sha256"], "abc")
 
+    def test_sent_snapshot_does_not_identify_legacy_uploads_as_downloaded_proposal(self) -> None:
+        from app.offer_response import _frozen_attempt_snapshot
+
+        attempt = SimpleNamespace(
+            snapshot_json={"scenario": {"objective": "o"}},
+            editable_state_json={"sent_offer_mode": "modified"},
+            finalized_at=datetime.now(UTC),
+            finalized_version_ordinal=2,
+            finalized_snapshot_json={"snapshot_sha256": "abc"},
+        )
+        legacy_attachment = SimpleNamespace(
+            kind="modified_docx",
+            model_dump=Mock(return_value={"kind": "modified_docx"}),
+        )
+        selection = SimpleNamespace(run_id=uuid4(), scenario_id="s", scenario_result_json={})
+        snapshot = _frozen_attempt_snapshot(
+            attempt,
+            selection,
+            SimpleNamespace(attachments=[legacy_attachment]),
+            confirmed_at=datetime.now(UTC),
+            user_id=uuid4(),
+        )
+        self.assertEqual(snapshot["sent_attachments"], [])
+        self.assertEqual(snapshot["finalization"]["version_ordinal"], 2)
+
 
 
 

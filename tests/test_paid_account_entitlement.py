@@ -22,7 +22,7 @@ class PaidAccountEntitlementTests(unittest.TestCase):
         app.dependency_overrides.clear()
 
     def test_account_status_uses_purchase_history_not_remaining_balance(self) -> None:
-        user = SimpleNamespace(id=uuid4())
+        user = SimpleNamespace(id=uuid4(), attempt_plan="pro")
         purchase = SimpleNamespace(id=uuid4(), delta=5, source_type="package_purchase")
         db = Mock()
         db.scalar.return_value = purchase.id
@@ -31,6 +31,7 @@ class PaidAccountEntitlementTests(unittest.TestCase):
         result = billing_routes.read_account_entitlement(user, db)
 
         self.assertEqual(result.status, "paid")
+        self.assertEqual((result.plan, result.attempt_limit), ("pro", 10))
         self.assertEqual(case_with_depleted_credits.attempt_credit_balance, 0)
         statement = str(db.scalar.call_args.args[0])
         self.assertIn("document_credit_ledger_entries.source_type = ", statement)
@@ -38,7 +39,7 @@ class PaidAccountEntitlementTests(unittest.TestCase):
         self.assertNotIn("attempt_credit_balance", statement)
 
     def test_account_without_purchase_history_is_free(self) -> None:
-        user = SimpleNamespace(id=uuid4())
+        user = SimpleNamespace(id=uuid4(), attempt_plan="free")
         db = Mock()
         db.scalar.return_value = None
 
@@ -55,7 +56,7 @@ class PaidAccountEntitlementTests(unittest.TestCase):
         db.commit.assert_not_called()
 
     def test_entitlement_read_route_reports_server_purchase_history(self) -> None:
-        user = SimpleNamespace(id=uuid4())
+        user = SimpleNamespace(id=uuid4(), attempt_plan="free")
         db = Mock()
         db.scalar.return_value = uuid4()
         app.dependency_overrides[require_current_user] = lambda: user
@@ -67,7 +68,7 @@ class PaidAccountEntitlementTests(unittest.TestCase):
         response = TestClient(app).get("/api/billing/account/entitlement")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "paid"})
+        self.assertEqual(response.json(), {"status": "paid", "plan": "free", "attempt_limit": 1})
 
     def test_ui_reads_server_status_and_offers_no_free_downgrade(self) -> None:
         page = (
@@ -76,8 +77,8 @@ class PaidAccountEntitlementTests(unittest.TestCase):
 
         self.assertIn('id="plan-name"', page)
         self.assertIn('readBillingJson("/api/billing/account/entitlement")', page)
-        self.assertIn('paid ? "Essential plan" : "Free plan"', page)
-        self.assertIn("Attempt credits are shown and managed separately.", page)
+        self.assertIn('{free:"Free", essential:"Essential", pro:"Pro"}[plan]', page)
+        self.assertIn("Attempt credits are managed separately.", page)
         self.assertNotIn(">Switch to Free</button>", page)
         self.assertNotIn("subscription_plan", page)
 

@@ -60,6 +60,7 @@ class ExistingOfferValidationTests(unittest.TestCase):
 
     def test_create_case_persists_validated_intake(self) -> None:
         db = Mock()
+        db.scalars.return_value.all.return_value = []
         db.get.return_value = SimpleNamespace(
         )
         db.scalar.return_value = 0
@@ -80,6 +81,7 @@ class ExistingOfferValidationTests(unittest.TestCase):
 
     def test_create_case_without_answer_stores_no_offer_record(self) -> None:
         db = Mock()
+        db.scalars.return_value.all.return_value = []
         db.get.return_value = SimpleNamespace(
         )
         db.scalar.return_value = 0
@@ -280,15 +282,9 @@ class ExistingOfferUiTests(unittest.TestCase):
     page = open("src/app/static/index.html", encoding="utf-8").read()
 
     def test_both_selected_start_paths_create_without_an_offer_question(self) -> None:
-        chooser = self.page.split('id="case-create-choice"', 1)[1].split("</section>", 1)[0]
-        self.assertNotIn("case-offer-question", chooser)
+        self.assertNotIn('id="case-create-choice"', self.page)
         self.assertNotIn('id="case-create-offer-intake"', self.page)
-        self.assertIn('data-start-mode="upload"', chooser)
-        self.assertIn('data-start-mode="wizard"', chooser)
-        self.assertIn(
-            "createCaseFromDashboard(button.dataset.startMode, button)",
-            self.page,
-        )
+        self.assertIn('workflow_mode: "wizard"', self.page)
 
     def test_preparation_page_keeps_accessible_offer_editing(self) -> None:
         for marker in (
@@ -301,8 +297,8 @@ class ExistingOfferUiTests(unittest.TestCase):
         self.assertIn('aria-live="polite"', status)
 
     def test_case_creation_does_not_upload_offer_files(self) -> None:
-        create = self.page.split("async function createCaseFromDashboard", 1)[1].split(
-            "async function openActiveCase", 1
+        create = self.page.split("async function enterGuidedWizard(", 1)[1].split(
+            "function showSignedInHome", 1
         )[0]
         self.assertNotIn("offerFile", create)
         self.assertNotIn('id="case-offer-file-recovery"', self.page)
@@ -314,25 +310,18 @@ class ExistingOfferUiTests(unittest.TestCase):
         self.assertIn("openSettlementPlanner(preparationCaseId || settlementCaseId)", self.page)
 
     def test_case_creation_only_submits_the_selected_workflow(self) -> None:
-        create = self.page.split("async function createCaseFromDashboard", 1)[1].split(
-            "async function openActiveCase", 1
+        create = self.page.split("async function enterGuidedWizard(", 1)[1].split(
+            "function showSignedInHome", 1
         )[0]
-        self.assertNotIn("offer=pending", self.page)
-        self.assertIn("JSON.stringify({ workflow_mode: mode })", create)
+        self.assertIn('JSON.stringify({ workflow_mode: "wizard" })', create)
         self.assertNotIn("existing_offer", create)
-        self.assertIn("caseCreateProgress = { caseId, mode }", create)
 
-    def test_wizard_opens_without_an_offer_but_offer_sources_are_still_validated(self) -> None:
+    def test_wizard_opens_without_an_offer_or_file_upload(self) -> None:
         self.assertNotIn("function applyExistingOfferGate", self.page)
         self.assertIn("wizardDemoPage.hidden = false", self.page)
         self.assertNotIn('id="materials-workflow"', self.page)
         self.assertIn("preparationView.append(wizardDemoPage)", self.page)
-        self.assertIn('.querySelector(".demo-flow-panel > .demo-flow-actions").before(existingOfferPanel)', self.page)
-        panel_save = self.page.split("async function saveExistingOffer(", 1)[1].split(
-            "async function saveExistingOfferTerms", 1
-        )[0]
-        self.assertIn("!notes && documentIds.length === 0 && !offerFile", panel_save)
-        self.assertIn('id="existing-offer-file"', self.page)
+        self.assertNotIn('id="existing-offer-file"', self.page)
 
 
 if __name__ == "__main__":

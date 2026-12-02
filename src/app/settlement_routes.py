@@ -191,7 +191,7 @@ class DemoExportRequest(BaseModel):
 
     start_date: date
     end_date: date
-    community_share_bps: Literal[4500, 5000, 5500]
+    community_share_bps: int = Field(ge=0, le=10000, strict=True)
 
     @model_validator(mode="after")
     def validate_demo_dates(self) -> "DemoExportRequest":
@@ -467,6 +467,7 @@ def _prepare_attempt_offer_export(
     )
     if attempt is None:
         raise HTTPException(status_code=409, detail="Negotiation attempt is unavailable.")
+    require_attempts_editable(case, attempt.attempt_ordinal)
     finalized = is_finalized(attempt)
     if getattr(attempt, "frozen_at", None) is not None or getattr(attempt, "sent_confirmed_at", None) is not None:
         raise HTTPException(status_code=409, detail="A confirmed proposal cannot be revised or regenerated.")

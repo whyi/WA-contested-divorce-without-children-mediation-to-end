@@ -40,7 +40,7 @@ class RemovedNegotiationPlannerTests(unittest.TestCase):
         entry = PAGE.split("async function openActiveCase(item)", 1)[1].split(
             "\n        function showAccountTools()", 1
         )[0]
-        self.assertIn("/onboarding/${item.workflow_mode}", entry)
+        self.assertIn("/onboarding/wizard?case_id=", entry)
         self.assertNotIn("openSettlementPlanner(item.id)", entry)
         self.assertIn('id="open-proposal-workspace"', PAGE)
         self.assertIn("openSettlementPlanner(preparationCaseId || settlementCaseId)", PAGE)
@@ -64,26 +64,20 @@ class RemovedNegotiationPlannerTests(unittest.TestCase):
         self.assertIn('close.id = "settlement-case-close"', PAGE)
         self.assertNotIn("settlement-case-delete", PAGE)
 
-    def test_saved_case_information_and_real_document_controls_remain(self) -> None:
+    def test_saved_case_information_and_manual_controls_remain(self) -> None:
         for element_id in (
-            "documents-demo",
-            "demo-file-input",
             "wizard-demo",
             "wizard-finish",
             "existing-offer-panel",
         ):
             self.assertIn(f'id="{element_id}"', PAGE)
-        self.assertIn('id="wizard-finish" type="button" disabled>Next</button>', PAGE)
+        self.assertIn('id="wizard-finish" type="button" aria-describedby="wizard-finish-hint" disabled>Next</button>', PAGE)
         self.assertIn("/workspace-entry", PAGE)
-        self.assertIn("await uploadCaseFiles(caseSelectedDocuments)", PAGE)
-        self.assertIn("startPathPage.hidden = false", PAGE)
+        self.assertNotIn('type="file"', PAGE)
 
-    def test_demo_and_existing_completion_features_remain_independent(self) -> None:
+    def test_existing_completion_features_remain_available(self) -> None:
         for element_id in (
-            "asset-analysis-view",
             "settlement-scenario-results",
-            "settlement-demo-docx-download",
-            "settlement-demo-response-preview",
             "settlement-completion-page",
         ):
             self.assertIn(f'id="{element_id}"', PAGE)

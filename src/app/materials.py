@@ -16,6 +16,7 @@ from app.attachment_limits import (
     enforce_attachment_quota,
 )
 from app.auth_routes import require_current_user
+from app.attempt_credits import assign_pending_account_credits
 from app.case_limits import require_active_case_slot
 from app.config import get_settings
 from app.database import get_db
@@ -223,24 +224,14 @@ def materials_config(
         max_upload_bytes=config.max_upload_bytes,
         max_attachments=limit,
         attachment_count=stored,
-        supported_extensions=["pdf", "docx"],
+        supported_extensions=["pdf", "docx", "doc"],
         max_pdf_pages=config.max_pdf_pages,
         ocr_supported=False,
-        import_enabled=(
-            config.auth_enabled
-            and config.case_data_enabled
-            and config.case_materials_enabled
-            and not config.demo_mode_enabled
-        ),
+        import_enabled=False,
         providers=ProviderAvailability(google_drive=False, dropbox=False),
     )
 
 
-@router.post(
-    "/imports/{batch_id}/files/{item_id}",
-    response_model=ImportedFile,
-    status_code=201,
-)
 async def import_material_file(
     batch_id: UUID,
     item_id: UUID,
@@ -257,8 +248,8 @@ async def import_material_file(
         _require_import_enabled()
         if not filename or len(filename) > 1024 or any(ord(char) < 32 for char in filename):
             raise HTTPException(status_code=422, detail="The filename is missing, too long or contains control characters.")
-        if extension not in {"pdf", "docx"}:
-            raise HTTPException(status_code=415, detail="Only PDF and DOCX files are supported.")
+        if extension not in {"pdf", "docx", "doc"}:
+            raise HTTPException(status_code=415, detail="Only PDF, DOCX and DOC files are supported.")
         content = await upload.read(config.max_upload_bytes + 1)
         validate_upload(filename, content, extension, config.max_upload_bytes)
     except UploadValidationError as error:
@@ -321,11 +312,12 @@ async def import_material_file(
         if case_id is None:
             require_scope_active(db, "account", user.id)
             require_active_case_slot(db, user.id)
-            case = Case(id=uuid4(), status="draft")
+            case = Case(id=uuid4(), status="draft", metadata_json={"workflow_mode": "wizard"})
             db.add(case)
             db.flush()
             case_id = case.id
             db.add(CaseMembership(case_id=case_id, user_id=user.id, role="owner"))
+            assign_pending_account_credits(db, case, user.id)
             track_owner_beta_fixture_case(db, user.id, case)
         else:
             try:
@@ -387,11 +379,10 @@ async def import_material_file(
 
     document_id = uuid4()
     object_key = f"{case_id}/{document_id}.{extension}"
-    media_type = (
-        "application/pdf"
-        if extension == "pdf"
-        else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    )
+    media_type = {
+        "pdf": "application/pdf", "doc": "application/msword",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    }[extension]
     document = Document(
         id=document_id,
         case_id=case_id,

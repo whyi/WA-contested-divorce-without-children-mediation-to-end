@@ -242,6 +242,24 @@ def delete_document_scope(
 
     _purge_objects(tombstone.object_keys, object_storage, "material deletion")
     try:
+        draft = dict(case.wizard_intake_json or {})
+        changed = False
+        if draft.get("petition_document_id") == str(document.id):
+            draft["petition_document_id"] = None
+            changed = True
+        finances = []
+        for entry in draft.get("finances", []):
+            sources = entry.get("source_documents", [])
+            remaining = [source for source in sources if source.get("document_id") != str(document.id)]
+            if entry.get("source_document_id") == str(document.id) or len(remaining) != len(sources):
+                first = remaining[0] if remaining else {}
+                entry = {**entry, "source_document_id": first.get("document_id"), "source_filename": first.get("filename", ""), "source_documents": remaining, "analysis_key": None}
+                changed = True
+            finances.append(entry)
+        if changed:
+            draft["finances"] = finances
+            case.wizard_intake_json = draft
+            case.wizard_intake_revision += 1
         db.delete(document)
         _complete_tombstone(db, tombstone)
         for import_tombstone in import_item_tombstones:

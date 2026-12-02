@@ -15,12 +15,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.asset_overview import AssetOverviewRead, OverviewScenarioExport
-from app.attachment_limits import FREE_ATTACHMENT_LIMIT, attachment_limit, enforce_attachment_quota
+from app.asset_overview import AssetOverviewRead, OVERVIEW_CATEGORIES, OverviewProposalRow, OverviewScenarioExport, with_case_milestones
+from app.attachment_limits import enforce_attachment_quota
+from app.attempt_credits import account_attempt_limit, require_attempt_within_plan
 from app.config import get_settings
 from app.auth_routes import require_current_user
 from app.case_access import resolve_case_access
-from app.case_lifecycle import close_case_record, require_attempts_editable
+from app.case_lifecycle import attempt_is_locked, close_case_record, require_attempts_editable
 from app.database import get_db
 from app.deletion import require_scope_active
 from app.failure_logging import log_failure_event
@@ -36,14 +37,24 @@ from app.validation import UploadValidationError, validate_upload
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/cases/{case_id}/asset-mediation", tags=["asset mediation"])
 KEY = "asset_mediation"
-MIN_COUNTEROFFER_NOTES_LENGTH = 150
 storage = ObjectStorage()
+
+
+class CounterofferRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=400)
+    ownership: str | None = Field(default=None, max_length=500)
+    title_status: Literal["individual", "joint", "unclear"] | None = None
+    you_cents: int = Field(ge=-10**14, le=10**14, strict=True)
+    other_cents: int = Field(ge=-10**14, le=10**14, strict=True)
+    amount_cents: int = Field(ge=-10**14, le=10**14, strict=True)
 
 
 class MediationState(BaseModel):
     revision: int = 0
     attempt_ordinal: int
-    attempt_limit: int
+    attempt_limit: int | None
     sent: bool = False
     outcome: Literal["counteroffer", "rejected", "accepted"] | None = None
     notes: str = ""
@@ -55,6 +66,8 @@ class MediationState(BaseModel):
     completed: bool = False
     accepted_document_ids: list[UUID] = Field(default_factory=list)
     attempts_locked: bool = False
+    counteroffer_basis: list[OverviewProposalRow] = Field(default_factory=list, max_length=600)
+    counteroffer_rows: list[CounterofferRow] = Field(default_factory=list, max_length=600)
 
 
 class MediationUpdate(BaseModel):
@@ -62,12 +75,14 @@ class MediationUpdate(BaseModel):
 
     expected_revision: int = Field(ge=0, strict=True)
     attempt_ordinal: int = Field(ge=1, strict=True)
-    action: Literal["sent", "response", "response_outcome", "reset_response", "counteroffer_details", "continue", "stop", "complete"]
+    action: Literal["sent", "response", "response_outcome", "reset_response", "counteroffer_details", "counteroffer_row", "continue", "stop", "complete"]
     selection: OverviewScenarioExport | None = None
     outcome: Literal["counteroffer", "rejected", "accepted"] | None = None
     notes: str = Field(default="", max_length=20000)
     document_ids: list[UUID] = Field(default_factory=list, max_length=10)
     confirm: bool = False
+    counteroffer_row: CounterofferRow | None = None
+    counteroffer_basis: list[OverviewProposalRow] | None = Field(default=None, max_length=600)
 
 
 def latest_attempt(db: Session, case_id: UUID) -> SettlementNegotiationAttempt | None:
@@ -100,8 +115,8 @@ def read_state(db: Session, case: Case, ordinal: int) -> MediationState:
     saved = (case.metadata_json or {}).get(KEY, {}).get(str(ordinal), {})
     return MediationState.model_validate({
         **saved, "attempt_ordinal": ordinal,
-        "attempt_limit": 1 if attachment_limit(db, case.id) == FREE_ATTACHMENT_LIMIT else 3,
-        "attempts_locked": getattr(case, "attempts_locked_at", None) is not None,
+        "attempt_limit": None,
+        "attempts_locked": attempt_is_locked(case, ordinal),
     })
 
 
@@ -137,12 +152,15 @@ def _require_reopened_overwrite_target(case: Case, state: MediationState, target
 
 
 def record_download(db: Session, case: Case, selection: OverviewScenarioExport, format: Literal["docx", "xlsx"]) -> None:
-    require_attempts_editable(case)
+    require_attempts_editable(case, selection.attempt_ordinal)
     state = read_state(db, case, selection.attempt_ordinal)
     if state.sent:
         if state.selection != selection:
             raise HTTPException(status_code=409, detail="The sent attempt's dates and scenario are read-only.")
         return
+    latest = latest_attempt(db, case.id)
+    if latest is not None and latest.attempt_ordinal != selection.attempt_ordinal:
+        raise HTTPException(status_code=409, detail="Only the current attempt can be updated.")
     if state.selection != selection:
         state.downloaded_formats = []
     state.selection = selection
@@ -166,11 +184,25 @@ def _link_response_file(db: Session, case: Case, ordinal: int, document: Documen
     return state
 
 
+def _case_profile(case: Case) -> dict:
+    metadata = deepcopy(case.metadata_json or {})
+    overview = AssetOverviewRead.model_validate(metadata.get("asset_overview", {}))
+    overview.overview = with_case_milestones(case, overview.overview)
+    if "asset_overview" in metadata or overview.overview.intake_assets:
+        metadata["asset_overview"] = overview.model_dump(mode="json", exclude={"party_context", "history_keys"})
+    return {
+        "metadata": metadata,
+        "property_assets": deepcopy(case.property_assets),
+        "relationship_milestones": deepcopy(case.relationship_milestones),
+        "asset_liability_inventory": deepcopy(case.asset_liability_inventory),
+    }
+
+
 def _new_attempt(
     db: Session, case: Case, user: User, ordinal: int, selection: OverviewScenarioExport,
     predecessor: SettlementNegotiationAttempt | None,
 ) -> SettlementNegotiationAttempt:
-    result = {"source": "saved_asset_overview", "selection": selection.model_dump(mode="json")}
+    result = {"source": "saved_asset_overview", "selection": selection.model_dump(mode="json", exclude={"proposal_rows"})}
     run = SettlementScenarioRun(
         id=uuid4(), case_id=case.id, user_id=user.id, user_id_snapshot=user.id,
         profile_revision=case.profile_revision, settlement_revision=case.settlement_revision,
@@ -196,12 +228,7 @@ def _new_attempt(
             "schema_version": 1, "case_id": str(case.id),
             "revisions": {"profile": case.profile_revision, "settlement": case.settlement_revision},
             "overview_selection": selection.model_dump(mode="json"),
-            "case_profile": {
-                "metadata": deepcopy(case.metadata_json or {}),
-                "property_assets": deepcopy(case.property_assets),
-                "relationship_milestones": deepcopy(case.relationship_milestones),
-                "asset_liability_inventory": deepcopy(case.asset_liability_inventory),
-            },
+            "case_profile": _case_profile(case),
         },
         editable_state_json={},
     )
@@ -222,7 +249,9 @@ def get_mediation_state(
         if ordinal < 1 or ordinal > (latest.attempt_ordinal if latest is not None else 1):
             raise HTTPException(status_code=404, detail="Attempt not found.")
         response.headers["Cache-Control"] = "no-store"
-        return read_state(db, case, ordinal)
+        state = read_state(db, case, ordinal)
+        state.attempt_limit = account_attempt_limit(user)
+        return state
     except SQLAlchemyError as error:
         db.rollback()
         log_failure_event(logger, "mediation_state_read_failed", error)
@@ -245,10 +274,11 @@ def update_mediation_state(
             user,
             case_id,
             write=True,
-            allow_locked_attempts=payload.action in {"complete", "response_outcome", "reset_response", "counteroffer_details", "stop"},
+            allow_locked_attempts=payload.action in {"complete", "response_outcome", "reset_response", "counteroffer_details", "counteroffer_row", "stop", "continue"},
         )
         response.headers["Cache-Control"] = "no-store"
         state = read_state(db, case, payload.attempt_ordinal)
+        state.attempt_limit = account_attempt_limit(user)
         if (payload.action == "complete" and state.completed and case.closed_at is not None) or (payload.action == "stop" and state.stopped):
             return state
         if payload.action == "stop":
@@ -260,9 +290,22 @@ def update_mediation_state(
         if payload.action == "sent" and state.sent:
             return state
         if payload.action == "continue" and latest is not None and latest.predecessor_id is not None and ordinal == payload.attempt_ordinal + 1:
-            return read_state(db, case, ordinal)
+            current = read_state(db, case, ordinal)
+            current.attempt_limit = account_attempt_limit(user)
+            return current
         if payload.attempt_ordinal != ordinal:
             raise HTTPException(status_code=409, detail="Only the current attempt can receive a response.")
+        continuing_reopened = (
+            payload.action == "continue" and state.attempts_locked
+            and state.sent and state.outcome in {"counteroffer", "rejected"}
+            and latest is not None
+        )
+        if payload.action == "continue" and state.attempts_locked and not continuing_reopened:
+            raise HTTPException(status_code=409, detail="This attempt cannot be continued.")
+        if continuing_reopened and payload.model_fields_set - {"action", "expected_revision", "attempt_ordinal"}:
+            raise HTTPException(status_code=422, detail="Only continuation may be requested for the saved attempt.")
+        if payload.action != "counteroffer_row" and payload.model_fields_set & {"counteroffer_row", "counteroffer_basis"}:
+            raise HTTPException(status_code=422, detail="Counteroffer row data is only accepted when saving a counteroffer row.")
         if payload.action == "reset_response":
             if payload.model_fields_set - {"action", "expected_revision", "attempt_ordinal"}:
                 raise HTTPException(status_code=422, detail="Only the accepted response may be cleared.")
@@ -283,6 +326,43 @@ def update_mediation_state(
             return state
         if payload.expected_revision != state.revision:
             raise HTTPException(status_code=409, detail="Mediation response changed. Reload and retry.")
+        if payload.action == "counteroffer_row":
+            if not state.sent or state.stopped or state.outcome != "counteroffer" or state.selection is None:
+                raise HTTPException(status_code=409, detail="Select Counteroffer received before editing its details.")
+            if state.selection.proposal_redacted:
+                raise HTTPException(status_code=409, detail="The saved proposal was redacted after material deletion and cannot be edited.")
+            if state.attempts_locked and not _reopened_response_editable(case, state, latest):
+                raise HTTPException(status_code=409, detail="This attempt's response is read-only.")
+            if payload.model_fields_set - {"action", "expected_revision", "attempt_ordinal", "counteroffer_row", "counteroffer_basis"} or payload.counteroffer_row is None:
+                raise HTTPException(status_code=422, detail="Only one counteroffer row may be saved at a time.")
+            basis = state.selection.proposal_rows or state.counteroffer_basis
+            if not basis and payload.counteroffer_basis:
+                if latest is None or latest.frozen_snapshot_json is None:
+                    raise HTTPException(status_code=409, detail="The saved comparison snapshot is unavailable.")
+                profile = latest.frozen_snapshot_json.get("case_profile", {})
+                overview = AssetOverviewRead.model_validate(profile.get("metadata", {}).get("asset_overview", {})).overview
+                valid_keys = {f"document:{row.id}" for row in [*overview.document_assets, *overview.intake_assets]}
+                valid_keys.update(f"category:{balance.category}" for snapshot in overview.snapshots for balance in snapshot.balances)
+                if not overview.document_assets and not overview.intake_assets:
+                    valid_keys.update(f"category:{category}" for category in (*OVERVIEW_CATEGORIES, "Debt"))
+                if len({row.key for row in payload.counteroffer_basis}) != len(payload.counteroffer_basis) or any(
+                    row.key not in valid_keys for row in payload.counteroffer_basis
+                ):
+                    raise HTTPException(status_code=422, detail="Counteroffer rows must refer to the saved comparison.")
+                state.counteroffer_basis = payload.counteroffer_basis
+                basis = state.counteroffer_basis
+            elif payload.counteroffer_basis is not None:
+                raise HTTPException(status_code=422, detail="The saved comparison basis cannot be replaced.")
+            original = next((row for row in basis if row.key == payload.counteroffer_row.key), None)
+            if original is None:
+                raise HTTPException(status_code=422, detail="This counteroffer row is not in the saved comparison.")
+            OverviewProposalRow.model_validate({**original.model_dump(), **payload.counteroffer_row.model_dump()})
+            state.counteroffer_rows = [row for row in state.counteroffer_rows if row.key != payload.counteroffer_row.key]
+            state.counteroffer_rows.append(payload.counteroffer_row)
+            state.revision += 1
+            _save(case, state)
+            db.commit()
+            return state
         if payload.action == "counteroffer_details":
             if not _reopened_response_editable(case, state, latest) or state.outcome != "counteroffer":
                 raise HTTPException(status_code=409, detail="Select Counteroffer received on the latest reopened attempt before editing its details.")
@@ -305,11 +385,13 @@ def update_mediation_state(
             _save(case, state)
             db.commit()
             return state
-        if state.stopped:
+        if state.stopped and not continuing_reopened:
             raise HTTPException(status_code=409, detail="This workflow has been stopped.")
         if payload.action == "sent":
             if not payload.confirm or payload.selection is None or payload.selection != state.selection:
                 raise HTTPException(status_code=409, detail="Confirm the exact scenario you downloaded and delivered to your mediator.")
+            if payload.selection.proposal_redacted:
+                raise HTTPException(status_code=409, detail="The saved proposal was redacted after material deletion. Download an updated proposal first.")
             if set(state.downloaded_formats) != {"docx", "xlsx"}:
                 raise HTTPException(status_code=409, detail="Download both Word and Excel for the current scenario before confirming delivery.")
             saved = AssetOverviewRead.model_validate((case.metadata_json or {}).get("asset_overview", {}))
@@ -329,12 +411,7 @@ def update_mediation_state(
             latest.frozen_snapshot_json = {
                 **deepcopy(latest.snapshot_json),
                 "overview_selection": payload.selection.model_dump(mode="json"),
-                "case_profile": {
-                    "metadata": deepcopy(case.metadata_json or {}),
-                    "property_assets": deepcopy(case.property_assets),
-                    "relationship_milestones": deepcopy(case.relationship_milestones),
-                    "asset_liability_inventory": deepcopy(case.asset_liability_inventory),
-                },
+                "case_profile": _case_profile(case),
                 "sent_confirmed_at": now.isoformat(),
                 "externally_sent": False,
                 "user_reported_mediator_delivery": True,
@@ -370,12 +447,11 @@ def update_mediation_state(
             elif payload.action == "continue":
                 if state.outcome not in {"counteroffer", "rejected"} or state.selection is None:
                     raise HTTPException(status_code=409, detail="Record a counteroffer or rejection first.")
-                if ordinal >= state.attempt_limit:
-                    raise HTTPException(status_code=402, detail="Your plan's attempt limit is reached. Purchase credits to continue.")
-                if state.outcome == "counteroffer" and len(state.notes.strip()) < MIN_COUNTEROFFER_NOTES_LENGTH and not state.document_ids:
-                    raise HTTPException(status_code=422, detail="Enter at least 150 characters in counteroffer notes or attach a counteroffer file before continuing.")
+                require_attempt_within_plan(user, ordinal + 1)
                 next_selection = state.selection.model_copy(update={"attempt_ordinal": ordinal + 1})
                 _new_attempt(db, case, user, ordinal + 1, next_selection, latest)
+                if continuing_reopened:
+                    case.metadata_json = {**(case.metadata_json or {}), "reopened_attempt_floor": ordinal + 1}
                 state = MediationState(
                     attempt_ordinal=ordinal + 1, attempt_limit=state.attempt_limit,
                     notes=state.notes, document_ids=state.document_ids,
@@ -398,7 +474,6 @@ def update_mediation_state(
         raise HTTPException(status_code=503, detail="Mediation response was not saved. Your work is preserved; retry.") from error
 
 
-@router.post("/{ordinal}/files/{document_id}", status_code=201)
 async def upload_counteroffer(
     case_id: UUID, ordinal: int, document_id: UUID,
     upload: Annotated[UploadFile, File()],
@@ -413,8 +488,8 @@ async def upload_counteroffer(
     try:
         if not filename or len(filename) > 1024 or any(ord(char) < 32 or ord(char) == 127 for char in filename):
             raise HTTPException(status_code=422, detail="Choose a file with a valid original filename.")
-        if extension not in {"pdf", "docx", "xlsx"}:
-            raise HTTPException(status_code=415, detail="Choose a PDF, DOCX or XLSX counteroffer.")
+        if extension not in {"pdf", "docx", "doc", "xlsx"}:
+            raise HTTPException(status_code=415, detail="Choose a PDF, DOCX, DOC or XLSX counteroffer.")
         content = await upload.read(get_settings().max_upload_bytes + 1)
         validate_upload(filename, content, extension, get_settings().max_upload_bytes)
     except UploadValidationError as error:
@@ -447,6 +522,7 @@ async def upload_counteroffer(
                 _require_reopened_overwrite_target(case, state, previous_id)
             _finish_overwrite(db, user, existing)
             linked = _link_response_file(db, case, ordinal, existing, previous_id)
+            linked.attempt_limit = account_attempt_limit(user)
             return {"id": str(existing.id), "original_filename": filename, "state": linked.model_dump(mode="json")}
         duplicate = db.scalars(select(Document).where(
             Document.case_id == case_id, Document.original_filename == filename,
@@ -464,6 +540,7 @@ async def upload_counteroffer(
             _require_reopened_overwrite_target(case, state, duplicate.id)
         enforce_attachment_quota(db, case_id, incoming=0 if duplicate is not None else 1)
         media_type = {
+            "doc": "application/msword",
             "pdf": "application/pdf",
             "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -480,6 +557,7 @@ async def upload_counteroffer(
         stored = True
         _finish_overwrite(db, user, document)
         linked = _link_response_file(db, case, ordinal, document, duplicate.id if duplicate is not None else None)
+        linked.attempt_limit = account_attempt_limit(user)
         return {"id": str(document.id), "original_filename": filename, "state": linked.model_dump(mode="json")}
     except HTTPException:
         db.rollback()

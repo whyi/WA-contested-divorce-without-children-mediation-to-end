@@ -10,12 +10,33 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.main import app, read_case_workspace, record_workspace_entry
+from app.main import app, read_case_workspace, record_workspace_entry, WorkspaceEntryRequest
 from app.config import Settings
 from app.models import Case
 
 
 class CaseWorkspaceTests(unittest.TestCase):
+    def test_only_explicit_wizard_completion_records_the_intake_milestone(self) -> None:
+        case = Case(id=uuid4(), status="draft", metadata_json={"workflow_mode": "wizard"})
+        db = MagicMock(spec=Session)
+        db.scalar.return_value = case
+        with patch("app.main.resolve_case_access", return_value=SimpleNamespace(role="owner")):
+            result = record_workspace_entry(
+                case.id, Response(), SimpleNamespace(id=uuid4()), db,
+                WorkspaceEntryRequest(screen="wizard"),
+            )
+            self.assertFalse(result.workspace_started)
+            self.assertEqual(case.metadata_json["resume_stage"], "wizard")
+            record_workspace_entry(case.id, Response(), SimpleNamespace(id=uuid4()), db)
+            self.assertNotIn("wizard_completed", case.metadata_json)
+            record_workspace_entry(
+                case.id, Response(), SimpleNamespace(id=uuid4()), db,
+                WorkspaceEntryRequest(complete_wizard=True),
+            )
+        self.assertTrue(case.metadata_json["wizard_completed"])
+        self.assertEqual(case.metadata_json["resume_stage"], "attempt")
+        self.assertEqual(case.metadata_json["workflow_mode"], "wizard")
+
     def test_workspace_entry_is_persisted_idempotently_without_changing_case_data(self) -> None:
         case = Case(id=uuid4(), status="draft", metadata_json={"workflow_mode": "upload", "case_title": "Synthetic"})
         db = MagicMock(spec=Session)
@@ -26,7 +47,7 @@ class CaseWorkspaceTests(unittest.TestCase):
                 result = record_workspace_entry(case.id, response, SimpleNamespace(id=uuid4()), db)
                 self.assertTrue(result.workspace_started)
         self.assertEqual(case.metadata_json, {
-            "workflow_mode": "upload", "case_title": "Synthetic", "workspace_started": True,
+            "workflow_mode": "upload", "case_title": "Synthetic", "workspace_started": True, "resume_stage": "attempt",
         })
         self.assertEqual(db.commit.call_count, 2)
         self.assertIn("FOR UPDATE", str(db.scalar.call_args.args[0]))
@@ -97,6 +118,10 @@ class CaseWorkspaceTests(unittest.TestCase):
             result = read_case_workspace(case_id, response, db)
         self.assertEqual(result.case.id, case_id)
         self.assertEqual(str(result.intake.finances[0].amount), "1234.56")
+        self.assertEqual(len(result.asset_overview.overview.intake_assets), 1)
+        self.assertEqual(result.asset_overview.overview.intake_assets[0].amount_cents, 123456)
+        self.assertEqual(result.asset_overview.overview.intake_assets[0].finance_id, "saved")
+        self.assertEqual(result.asset_overview.overview.intake_assets[0].sources, [])
         self.assertEqual(result.documents[0].id, document_id)
         self.assertIsNone(result.accepted_offer_url)
         self.assertTrue(result.attempts[0].frozen)

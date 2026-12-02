@@ -9,20 +9,22 @@ from uuid import UUID
 from urllib.parse import quote
 
 from botocore.exceptions import BotoCoreError
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
 from app.analysis import router as analysis_router
-from app.asset_overview import AssetOverviewRead, AssetOverviewUpdate, OverviewScenarioExport
+from app.asset_overview import AssetOverviewRead, AssetOverviewUpdate, OverviewScenarioExport, STANDARD_MILESTONES, with_case_milestones
+from app.asset_consolidation import asset_history_key, consolidate_document_assets
 from app.asset_mediation import record_download, router as asset_mediation_router
 from app.offer_documents import render_overview_scenario_draft
 from app.auth import verify_token
+from app.attempt_credits import assign_pending_account_credits
 from app.auth_routes import require_current_user, router as auth_router
 from app.billing_routes import router as billing_router
 from app.case_access import resolve_case_access
@@ -36,14 +38,6 @@ from app.deletion import (
     delete_document_scope,
     router as deletion_router,
     scope_tombstone,
-)
-from app.documents import (
-    DOCX_MEDIA_TYPE,
-    PDF_MEDIA_TYPE,
-    convert_docx_to_pdf,
-    convert_pdf_to_docx,
-    extract_document,
-    render_template,
 )
 from app.extraction import MAX_EXTRACTION_RETRIES, retry_failed_extraction_job
 from app.failure_logging import log_failure_event
@@ -69,26 +63,22 @@ from app.models import (
 )
 from app.property_tracing import (
     AssetClassification,
+    DocumentAssetRow,
     PropertyAsset,
     PropertyTracingUpdate,
     RelationshipMilestones,
     classify_asset,
 )
+from app.party_identity import case_party_context, map_party_assets
 from app.materials import router as materials_router
 from app.offer_response import router as offer_response_router
 from app.review import router as review_router
 from app.settlement_routes import _require_real_case_exports, demo_export_router, router as settlement_router
 from app.wizard_attempt import router as wizard_attempt_router
 from app.wizard_intake import WizardIntakeDraft, router as wizard_intake_router
-from app.services import (
-    Artifact,
-    get_case_or_none,
-    get_document_or_none,
-    store_artifacts,
-)
+from app.services import get_case_or_none, get_document_or_none
 from app.storage import ObjectStorage
 from app.uat_fixtures import track_owner_beta_fixture_case
-from app.validation import UploadValidationError, validate_upload
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -184,6 +174,14 @@ app.include_router(asset_mediation_router)
 
 DbSession: TypeAlias = Annotated[Session, Depends(get_db)]
 LOGIN_PAGE = Path(__file__).parent / "static" / "index.html"
+HOMEPAGE_DEMO_IMAGES = {
+    "attempt-1.png": LOGIN_PAGE.with_name("homepage-preview-attempt-1.png"),
+    "counteroffer.png": LOGIN_PAGE.with_name("homepage-preview-counteroffer.png"),
+    "attempt-2.png": LOGIN_PAGE.with_name("homepage-preview-attempt-2.png"),
+    "accepted-choice.png": LOGIN_PAGE.with_name("homepage-preview-accepted-choice.png"),
+    "offer-accepted.png": LOGIN_PAGE.with_name("homepage-preview-offer-accepted.png"),
+}
+
 
 def is_working_page_path(path: str) -> bool:
     normalized = path.rstrip("/")
@@ -196,6 +194,12 @@ async def authenticate_and_authorize_case_data(
     call_next: RequestResponseEndpoint,
 ) -> Response:
     path = request.url.path
+    if path == "/demo" or path.startswith("/demo/"):
+        source = request.query_params.get("source", "demo1")
+        if source != "demo1":
+            status = 404 if source == "demo2" else 400
+            detail = "Demo not found." if source == "demo2" else "Invalid demo source."
+            return JSONResponse(status_code=status, content={"detail": detail})
     if request.method in {"GET", "HEAD"} and is_working_page_path(path):
         try:
             with SessionLocal() as db:
@@ -249,7 +253,11 @@ async def authenticate_and_authorize_case_data(
             token = authorization[7:]
         if not token:
             return JSONResponse(status_code=401, content={"detail": "Authentication required."})
-        if request.cookies.get("auth_access") and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        if (
+            request.url.path != "/api/auth/logout"
+            and request.cookies.get("auth_access")
+            and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        ):
             csrf_cookie = request.cookies.get("auth_csrf")
             csrf_header = request.headers.get("x-csrf-token")
             if (
@@ -472,16 +480,6 @@ class DocumentExtractionStatus(BaseModel):
     page_count: int | None
 
 
-class RenderResponse(BaseModel):
-    docx: DocumentRead
-    pdf: DocumentRead
-
-
-class ConversionResponse(BaseModel):
-    document: DocumentRead
-    extraction: ExtractionRead
-
-
 class DashboardCaseStatus(BaseModel):
     id: UUID
     status: str
@@ -513,33 +511,11 @@ def _document_response(document) -> DocumentRead:
     )
 
 
-def _read_upload(upload: UploadFile) -> bytes:
-    content = upload.file.read(settings.max_upload_bytes + 1)
-    try:
-        validate_upload(
-            upload.filename or "",
-            content,
-            "docx" if (upload.filename or "").lower().endswith(".docx") else "pdf",
-            settings.max_upload_bytes,
-        )
-    except UploadValidationError as error:
-        status = 413 if len(content) > settings.max_upload_bytes else 415
-        raise HTTPException(status_code=status, detail=str(error)) from error
-    return content
-
-
 def _require_case(db: Session, case_id: UUID) -> Case:
     case = get_case_or_none(db, case_id)
     if case is None:
         raise HTTPException(status_code=404, detail="Case not found.")
     return case
-
-
-def _extract(content: bytes, extension: str):
-    try:
-        return extract_document(content, extension, settings)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.get("/healthz")
@@ -589,22 +565,24 @@ def account_notices() -> HTMLResponse:
     )
 
 
+@app.get("/homepage-preview/{image_name}", include_in_schema=False)
+def homepage_demo_image(image_name: str) -> FileResponse:
+    image_path = HOMEPAGE_DEMO_IMAGES.get(image_name)
+    if image_path is None:
+        raise HTTPException(status_code=404, detail="Homepage demo image not found.")
+    return FileResponse(image_path, media_type="image/png")
+
+
 @app.get("/demo", response_class=HTMLResponse, include_in_schema=False)
 def demo_asset_overview(request: Request) -> Response:
-    source = request.query_params.get("source", "demo2")
     case_id = request.query_params.get("demo_case_id")
-    if source not in {"demo1", "demo2"}:
-        raise HTTPException(status_code=400, detail="Invalid demo source.")
     if not case_id:
-        return RedirectResponse(f"/demo/start?source={source}")
+        return RedirectResponse("/demo/start?source=demo1")
     return _application_page()
 
 
 @app.get("/demo/start", response_class=HTMLResponse, include_in_schema=False)
 def demo_start_page(request: Request) -> Response:
-    source = request.query_params.get("source", "demo1")
-    if source not in {"demo1", "demo2"}:
-        raise HTTPException(status_code=400, detail="Invalid demo source.")
     return _application_page()
 
 
@@ -618,17 +596,28 @@ def demo_start_page(request: Request) -> Response:
     response_class=HTMLResponse,
     include_in_schema=False,
 )
-@app.get("/demo/documents", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/demo/wizard", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/demo/files", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/settlement-completion", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/rejection-completion", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/onboarding/upload", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/onboarding/wizard", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/case/assets", response_class=HTMLResponse, include_in_schema=False)
-@app.get("/case/files", response_class=HTMLResponse, include_in_schema=False)
 def onboarding_page(request: Request) -> HTMLResponse:
     return _application_page(signed_in=getattr(request.state, "header_session_verified", False))
+
+
+@app.get("/demo/documents", include_in_schema=False)
+@app.get("/demo/files", include_in_schema=False)
+@app.get("/onboarding/upload", include_in_schema=False)
+@app.get("/case/files", include_in_schema=False)
+def legacy_upload_page(request: Request) -> RedirectResponse:
+    destination = {
+        "/demo/documents": "/demo/wizard",
+        "/demo/files": "/demo",
+        "/onboarding/upload": "/onboarding/wizard",
+        "/case/files": "/case/assets",
+    }[request.url.path]
+    query = request.url.query
+    return RedirectResponse(f"{destination}?{query}" if query else destination)
 
 
 @app.get("/demo/1", include_in_schema=False)
@@ -637,11 +626,9 @@ def demo_one_entry() -> RedirectResponse:
     return RedirectResponse("/demo/start?source=demo1")
 
 
-@app.get("/demo/2", include_in_schema=False)
-@app.get("/demo/2/dashboard", include_in_schema=False)
 @app.get("/demo/dashboard", include_in_schema=False)
-def demo_two_entry() -> RedirectResponse:
-    return RedirectResponse("/demo/start?source=demo2")
+def demo_dashboard_entry() -> RedirectResponse:
+    return RedirectResponse("/demo/start?source=demo1")
 
 
 @app.get("/api/v1/dashboard/status", response_model=DashboardStatus)
@@ -713,10 +700,15 @@ def dashboard_status(
                 workflow_mode=workflow_mode if workflow_mode in {"upload", "wizard"} else None,
                 attempt_ordinal=attempt_ordinal,
                 workspace_started=(
-                    metadata.get("workspace_started") is True
-                    or bool(has_documents)
-                    or attempt_count > 0
-                    or (isinstance(snapshots, list) and bool(snapshots))
+                    metadata.get("resume_stage") != "wizard" and (
+                        attempt_count > 0
+                        or metadata.get("wizard_completed") is True
+                        or (workflow_mode != "wizard" and (
+                            metadata.get("workspace_started") is True
+                            or bool(has_documents)
+                            or (isinstance(snapshots, list) and bool(snapshots))
+                        ))
+                    )
                 ),
             )
         )
@@ -771,8 +763,7 @@ def create_case(payload: CaseCreate, request: Request, db: DbSession) -> Case:
     case_metadata = dict(payload.metadata)
     if payload.case_title and payload.case_title.strip():
         case_metadata["case_title"] = payload.case_title.strip()
-    if payload.workflow_mode:
-        case_metadata["workflow_mode"] = payload.workflow_mode
+    case_metadata["workflow_mode"] = "wizard"
     if payload.existing_offer is not None:
         case_metadata[EXISTING_OFFER_METADATA_KEY] = build_offer_record(
             payload.existing_offer.exists, payload.existing_offer.notes, []
@@ -787,6 +778,7 @@ def create_case(payload: CaseCreate, request: Request, db: DbSession) -> Case:
     db.add(case)
     db.flush()
     db.add(CaseMembership(case_id=case.id, user_id=request.state.user_id, role="owner"))
+    assign_pending_account_credits(db, case, user_id)
     track_owner_beta_fixture_case(db, request.state.user_id, case, settings)
     db.commit()
     db.refresh(case)
@@ -834,12 +826,27 @@ def read_case_workspace(case_id: UUID, response: Response, db: DbSession) -> Cas
             .order_by(Document.created_at, Document.id)
         ).all()
         response.headers["Cache-Control"] = "no-store"
+        asset_overview = AssetOverviewRead.model_validate(
+            (case.metadata_json or {}).get("asset_overview", {})
+        )
+        asset_overview.party_context = case_party_context(db, case)
+        asset_overview.overview = with_case_milestones(case, asset_overview.overview)
+        asset_overview.overview.document_assets = [
+            DocumentAssetRow.model_validate(record) for record in map_party_assets(
+                consolidate_document_assets(
+                    [record.model_dump(mode="json") for record in asset_overview.overview.document_assets],
+                    asset_overview.party_context,
+                ),
+                asset_overview.party_context,
+            )
+        ]
+        asset_overview.history_keys = {
+            str(record.id): asset_history_key(record) for record in asset_overview.overview.document_assets
+        }
         return CaseWorkspaceRead(
             case=CaseRead.model_validate(case),
             intake=WizardIntakeDraft.model_validate(case.wizard_intake_json or {}),
-            asset_overview=AssetOverviewRead.model_validate(
-                (case.metadata_json or {}).get("asset_overview", {})
-            ),
+            asset_overview=asset_overview,
             accepted_offer_url=accepted_offer_url,
             attempts=[
                 WorkspaceAttemptRead(
@@ -864,7 +871,7 @@ def read_case_workspace(case_id: UUID, response: Response, db: DbSession) -> Cas
                 for document in documents
             ],
         )
-    except SQLAlchemyError as error:
+    except (SQLAlchemyError, ValueError, KeyError, TypeError) as error:
         log_failure_event(logger, "case_workspace_lookup_failed", error)
         raise HTTPException(status_code=503, detail="Your saved case information is unavailable. Please retry.") from error
 
@@ -898,13 +905,51 @@ def save_case_asset_overview(
         current = AssetOverviewRead.model_validate(metadata.get("asset_overview", {}))
         if current.revision != payload.expected_revision:
             raise HTTPException(status_code=409, detail="Asset values changed. Reload before saving.")
-        result = AssetOverviewRead(revision=current.revision + 1, overview=payload.overview)
-        metadata["asset_overview"] = result.model_dump(mode="json")
+        prior = with_case_milestones(case, current.overview)
+        date_changes = {}
+        for key in STANDARD_MILESTONES:
+            milestone = next((item for item in prior.milestones if item.intake_key == key), None)
+            replacement = next((item for item in payload.overview.milestones if item.intake_key == key), None)
+            if milestone is not None and replacement is None and key in {"marriage", "petition"}:
+                raise HTTPException(status_code=422, detail="Marriage and petition filing dates are required. Edit the date instead of removing it.")
+            if (replacement.date if replacement else None) != (milestone.date if milestone else None):
+                date_changes[key] = replacement.date if replacement else None
+        if date_changes:
+            draft = WizardIntakeDraft.model_validate(case.wizard_intake_json or {})
+            for milestone in prior.milestones:
+                if milestone.intake_key is not None:
+                    getattr(draft.dates, milestone.intake_key).date = milestone.date
+            profile_dates = dict(case.relationship_milestones or {})
+            for key, value in date_changes.items():
+                item = getattr(draft.dates, key)
+                item.date, item.unknown = value, False
+                profile_dates[STANDARD_MILESTONES[key][0]] = value.isoformat() if value else None
+            case.relationship_milestones = profile_dates
+            case.wizard_intake_json = draft.model_dump(mode="json")
+            case.wizard_intake_revision = (case.wizard_intake_revision or 0) + 1
+        if "your_role" in payload.model_fields_set:
+            draft = WizardIntakeDraft.model_validate(case.wizard_intake_json or {})
+            if draft.role != payload.your_role:
+                draft.role = payload.your_role
+                case.wizard_intake_json = draft.model_dump(mode="json")
+                case.wizard_intake_revision = (case.wizard_intake_revision or 0) + 1
+        context = case_party_context(db, case)
+        overview = with_case_milestones(case, payload.overview)
+        overview.document_assets = [
+            DocumentAssetRow.model_validate(record) for record in map_party_assets(
+                consolidate_document_assets(
+                    [record.model_dump(mode="json") for record in overview.document_assets], context,
+                ), context,
+            )
+        ]
+        result = AssetOverviewRead(revision=current.revision + 1, overview=overview, party_context=context)
+        result.history_keys = {str(record.id): asset_history_key(record) for record in overview.document_assets}
+        metadata["asset_overview"] = result.model_dump(mode="json", exclude={"party_context", "history_keys"})
         case.metadata_json = metadata
         db.commit()
         response.headers["Cache-Control"] = "no-store"
         return result
-    except SQLAlchemyError as error:
+    except (SQLAlchemyError, ValueError, KeyError, TypeError) as error:
         db.rollback()
         log_failure_event(logger, "asset_overview_save_failed", error)
         raise HTTPException(status_code=503, detail="Asset values were not saved. Please retry.") from error
@@ -945,6 +990,7 @@ def download_asset_overview_scenario(
         if payload.attempt_ordinal < current_ordinal and attempt is None:
             raise HTTPException(status_code=409, detail="The saved attempt is unavailable.")
         metadata = case.metadata_json or {}
+        historical = False
         if attempt is not None and (
             payload.attempt_ordinal < current_ordinal
             or attempt.frozen_at is not None or attempt.finalized_at is not None
@@ -954,10 +1000,14 @@ def download_asset_overview_scenario(
             if not isinstance(profile, dict) or not isinstance(profile.get("metadata"), dict):
                 raise HTTPException(status_code=409, detail="The saved attempt profile is unavailable.")
             metadata = profile["metadata"]
+            historical = True
         saved = AssetOverviewRead.model_validate(metadata.get("asset_overview", {}))
         if payload.expected_revision != saved.revision:
             raise HTTPException(status_code=409, detail="Asset values changed. Reload before downloading.")
-        content = render_overview_scenario_draft(saved.overview, payload, format)
+        overview = saved.overview if historical else with_case_milestones(case, saved.overview)
+        if payload.proposal_redacted:
+            raise HTTPException(status_code=409, detail="This proposal was redacted after material deletion and cannot be downloaded.")
+        content = render_overview_scenario_draft(overview, payload, format)
         if len(content) > get_settings().max_upload_bytes:
             raise HTTPException(status_code=413, detail="Generated draft exceeds the file size limit.")
         media_type = (
@@ -980,7 +1030,14 @@ def download_asset_overview_scenario(
 
 
 class WorkspaceEntryRead(BaseModel):
-    workspace_started: Literal[True] = True
+    workspace_started: bool = True
+
+
+class WorkspaceEntryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    complete_wizard: bool = False
+    screen: Literal["wizard", "attempt"] = "attempt"
 
 
 @app.post("/cases/{case_id}/workspace-entry", response_model=WorkspaceEntryRead)
@@ -989,6 +1046,7 @@ def record_workspace_entry(
     response: Response,
     user: Annotated[User, Depends(require_current_user)],
     db: DbSession,
+    payload: WorkspaceEntryRequest | None = None,
 ) -> WorkspaceEntryRead:
     try:
         case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
@@ -1002,11 +1060,18 @@ def record_workspace_entry(
         metadata = dict(case.metadata_json or {})
         if metadata.get("onboarding_reset"):
             raise HTTPException(status_code=409, detail="Finish discarding onboarding before entering an attempt.")
-        metadata["workspace_started"] = True
+        screen = payload.screen if payload is not None else "attempt"
+        if screen == "wizard" and payload is not None and payload.complete_wizard:
+            raise HTTPException(status_code=422, detail="Complete intake before entering the attempt screen.")
+        metadata["resume_stage"] = screen
+        if screen == "attempt":
+            metadata["workspace_started"] = True
+        if payload is not None and payload.complete_wizard:
+            metadata["wizard_completed"] = True
         case.metadata_json = metadata
         db.commit()
         response.headers["Cache-Control"] = "no-store"
-        return WorkspaceEntryRead()
+        return WorkspaceEntryRead(workspace_started=metadata.get("workspace_started") is True)
     except SQLAlchemyError as error:
         db.rollback()
         log_failure_event(logger, "case_workspace_entry_failed", error)
@@ -1090,7 +1155,7 @@ def reset_onboarding(
             delete_document_scope(db, user, case_id, document_id, storage)
         case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
         metadata = dict(case.metadata_json or {})
-        for key in [EXISTING_OFFER_METADATA_KEY, "asset_overview", "workspace_started", "onboarding_reset"]:
+        for key in [EXISTING_OFFER_METADATA_KEY, "asset_overview", "workspace_started", "wizard_completed", "resume_stage", "onboarding_reset"]:
             metadata.pop(key, None)
         metadata["workflow_mode"] = payload.workflow_mode
         case.metadata_json = metadata
@@ -1323,113 +1388,6 @@ def add_negotiation(case_id: UUID, payload: NegotiationCreate, db: DbSession) ->
     return event
 
 
-@app.post("/cases/{case_id}/documents/render", response_model=RenderResponse, status_code=201)
-def render_case_document(
-    case_id: UUID,
-    db: DbSession,
-    template_file: Annotated[UploadFile, File()],
-    context: Annotated[str, Form()],
-) -> RenderResponse:
-    _require_case(db, case_id)
-    if not (template_file.filename or "").lower().endswith(".docx"):
-        raise HTTPException(status_code=415, detail="Expected a .docx template.")
-    template_bytes = _read_upload(template_file)
-    if len(context.encode("utf-8")) > 64 * 1024:
-        raise HTTPException(status_code=413, detail="Template context exceeds the 64 KiB limit.")
-    try:
-        render_context = json.loads(context)
-    except json.JSONDecodeError as error:
-        raise HTTPException(status_code=422, detail="Template context must be valid JSON.") from error
-    if not isinstance(render_context, dict):
-        raise HTTPException(status_code=422, detail="Template context must be a JSON object.")
-
-    try:
-        docx_bytes = render_template(template_bytes, render_context)
-        pdf_bytes = convert_docx_to_pdf(docx_bytes, settings)
-    except TimeoutError as error:
-        raise HTTPException(status_code=504, detail=str(error)) from error
-    except (ValueError, RuntimeError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-
-    documents, _ = store_artifacts(
-        db,
-        storage,
-        case_id,
-        [
-            Artifact(docx_bytes, "docx", DOCX_MEDIA_TYPE),
-            Artifact(pdf_bytes, "pdf", PDF_MEDIA_TYPE),
-        ],
-    )
-    docx, pdf = documents
-    return RenderResponse(docx=_document_response(docx), pdf=_document_response(pdf))
-
-
-@app.post(
-    "/cases/{case_id}/documents/pdf-to-docx",
-    response_model=ConversionResponse,
-    status_code=201,
-)
-def convert_case_pdf(
-    case_id: UUID,
-    db: DbSession,
-    upload: Annotated[UploadFile, File()],
-) -> ConversionResponse:
-    _require_case(db, case_id)
-    pdf_bytes = _read_upload(upload)
-    if not (upload.filename or "").lower().endswith(".pdf"):
-        raise HTTPException(status_code=415, detail="Expected a .pdf file.")
-    try:
-        docx_bytes = convert_pdf_to_docx(pdf_bytes, settings)
-    except (ValueError, RuntimeError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    extracted = _extract(docx_bytes, "docx")
-    documents, extraction = store_artifacts(
-        db,
-        storage,
-        case_id,
-        [Artifact(docx_bytes, "docx", DOCX_MEDIA_TYPE)],
-        extraction_data=(extracted.text, extracted.page_count),
-    )
-    document = documents[0]
-    if extraction is None:
-        raise RuntimeError("The document extraction was not persisted.")
-    return ConversionResponse(
-        document=_document_response(document),
-        extraction=ExtractionRead.model_validate(extraction),
-    )
-
-
-@app.post(
-    "/cases/{case_id}/documents/extract",
-    response_model=ConversionResponse,
-    status_code=201,
-)
-def extract_case_document(
-    case_id: UUID,
-    db: DbSession,
-    upload: Annotated[UploadFile, File()],
-) -> ConversionResponse:
-    _require_case(db, case_id)
-    extension = "docx" if (upload.filename or "").lower().endswith(".docx") else "pdf"
-    content = _read_upload(upload)
-    extracted = _extract(content, extension)
-    media_type = DOCX_MEDIA_TYPE if extension == "docx" else PDF_MEDIA_TYPE
-    documents, extraction = store_artifacts(
-        db,
-        storage,
-        case_id,
-        [Artifact(content, extension, media_type, original_filename=upload.filename)],
-        extraction_data=(extracted.text, extracted.page_count),
-    )
-    document = documents[0]
-    if extraction is None:
-        raise RuntimeError("The document extraction was not persisted.")
-    return ConversionResponse(
-        document=_document_response(document),
-        extraction=ExtractionRead.model_validate(extraction),
-    )
-
-
 @app.get("/documents/{document_id}/download")
 def download_document(document_id: UUID, db: DbSession) -> Response:
     try:
@@ -1475,7 +1433,7 @@ def preview_document(document_id: UUID, db: DbSession) -> Response:
     if document.extension != "pdf":
         raise HTTPException(
             status_code=415,
-            detail="Inline preview is available for PDF documents; use the extracted-text view for DOCX.",
+            detail="Inline preview is available for PDF documents; use the extracted-text view for DOC or DOCX.",
         )
     try:
         content = storage.get(document.object_key)

@@ -18,11 +18,13 @@ from app.main import app, retry_case_document_extraction, support_configuration
 class FailureRecoveryUiTests(unittest.TestCase):
     page = open("src/app/static/index.html", encoding="utf-8").read()
 
-    def test_direct_creation_preserves_in_page_retry_and_legacy_offer_recovery(self) -> None:
-        self.assertIn('caseCreateProgressStorageKey = "case-create-progress"', self.page)
-        self.assertIn("caseCreateProgress = { caseId, mode }", self.page)
-        self.assertIn("let caseId = caseCreateProgress?.caseId || null", self.page)
-        self.assertIn("sessionStorage.getItem(caseCreateProgressStorageKey", self.page)
+    def test_direct_creation_reuses_an_existing_active_case(self) -> None:
+        create = self.page.split("async function enterGuidedWizard(", 1)[1].split(
+            "function showSignedInHome", 1
+        )[0]
+        self.assertIn('account.cases.find(item => !item.closed_at && item.status !== "finalized")', create)
+        self.assertIn('const result = item || await settlementApi("/cases"', create)
+        self.assertIn('query.set("case_id", result.id)', create)
 
     def test_existing_offer_upload_and_notes_survive_reload(self) -> None:
         self.assertIn("existingOfferRecoveryKey", self.page)

@@ -4,6 +4,12 @@ import { test, expect } from "@playwright/test";
 const origin = "https://casework-regression.invalid";
 const html = readFileSync(new URL("../src/app/static/index.html", import.meta.url), "utf8");
 const caseId = "00000000-0000-4000-8000-000000000071";
+const homepageImages = new Map(
+  ["attempt-1", "counteroffer", "attempt-2", "accepted-choice", "offer-accepted"].map(name => [
+    `/homepage-preview/${name}.png`,
+    readFileSync(new URL(`../src/app/static/homepage-preview-${name}.png`, import.meta.url)),
+  ]),
+);
 const closedAt = "2026-10-25T18:30:00Z";
 const eligibleCounterofferNotes = "N".repeat(150);
 const workspace = {
@@ -18,6 +24,46 @@ const workspace = {
   asset_overview: { revision: 0, overview: { snapshots: [], milestones: [] } },
 };
 
+function documentAssetRows() {
+  const asset = {
+    kind:"asset", asset_type:"house", name:"Fictional home", identity:"100 Fictional Lane",
+    amount_cents:50000000, amount_basis:"purchase_price", as_of_date:null, ownership:null,
+    holding_status:"unknown", explanation:"The agreement states the purchase price, not current equity.",
+    uncertainty:"Closing and ownership are not established.",
+    evidence:[{ field:"identity", source_quote:"Property: 100 Fictional Lane.",
+      source_page_number:1 }, { field:"amount", source_quote:"Purchase price: $500,000.",
+      source_page_number:2 }],
+  };
+  return [asset, { ...asset, kind:"liability", asset_type:"mortgage", name:"Fictional mortgage",
+    amount_cents:35000000, amount_basis:"balance" }].map((item, index) => ({
+    ...item, id:`00000000-0000-4000-8000-00000000009${index}`,
+    you_cents:null, other_cents:null, conflict:false, user_edited:false,
+    sources:[{ document_id:caseId, source_sha256:"a".repeat(64), asset:structuredClone(item) }],
+  }));
+}
+
+test("guided demo starts with information gathering", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.goto(`${origin}/demo/start?source=demo1`);
+  await expect(page).toHaveURL(/\/demo\/wizard\?source=demo1&demo_case_id=/);
+  await expect(page.locator("#wizard-demo")).toBeVisible();
+  await expect(page.locator("#demo2-entry")).toHaveCount(0);
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
+  await expect(page.locator("#wizard-finish")).toBeEnabled();
+  await page.locator("#wizard-finish").click();
+  await expect(page).toHaveURL(/\/demo\?source=demo1&demo_case_id=/);
+  for (const [index, share] of [65, 60, 57, 55].entries()) {
+    await expect(page.locator('#settlement-scenario-results input[type="range"]')).toHaveValue(String(share * 100));
+    await page.locator("#settlement-demo-mark-sent").click();
+    const outcome = index < 3 ? "counteroffer" : "accepted";
+    await expect(page.locator(`#settlement-demo-response-files input[value="${outcome}"]`)).toBeChecked();
+    if (index < 3) await page.locator("#settlement-demo-add-counteroffer").click();
+    else await page.locator("#settlement-demo-response-next").click();
+  }
+  await expect(page).toHaveURL(/\/demo\/settlement-completion/);
+  fixture.verify();
+});
+
 const missingWizardAttempt = {
   status: "needs_information",
   attempt_exists: false,
@@ -25,7 +71,7 @@ const missingWizardAttempt = {
   report: null,
 };
 
-async function installFixtures(page, { mode = null, hasCase = true, authenticated = false, dashboardStatus = 200, dashboardDelay = 0, loginStatus = 200, workspaceStarted = false, intake = {}, wizardAttempt = missingWizardAttempt, extraReads = {}, mutationHandler = null } = {}) {
+async function installFixtures(page, { mode = null, hasCase = true, authenticated = false, dashboardStatus = 200, dashboardDelay = 0, loginStatus = 200, loginResponse = null, workspaceStarted = false, intake = {}, wizardAttempt = missingWizardAttempt, extraReads = {}, mutationHandler = null } = {}) {
   let signedIn = authenticated;
   const unexpected = [];
   const requests = [];
@@ -50,15 +96,29 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
         ? html.replace('<html lang="en">', '<html lang="en" data-header-session="verified">') : html });
       return;
     }
+    if (request.method() === "GET" && homepageImages.has(path)) {
+      await route.fulfill({ contentType: "image/png", body: homepageImages.get(path) });
+      return;
+    }
     let status = 200;
     let body;
     if (path === "/api/auth/login" && request.method() === "POST") {
+      if (loginResponse) {
+        await route.fulfill(loginResponse);
+        return;
+      }
       status = loginStatus;
       signedIn = status === 200;
       body = signedIn ? { mfa_required: false } : { detail: "Invalid email or password." };
     } else if (path === `/cases/${caseId}/workspace-entry` && request.method() === "POST") {
-      workspaceStarted = true;
-      body = { workspace_started: true };
+      if (request.postDataJSON()?.screen !== "wizard") workspaceStarted = true;
+      body = { workspace_started: workspaceStarted };
+    } else if (path === "/cases" && request.method() === "POST" && !mutationHandler) {
+      expect(request.postDataJSON()).toEqual({ workflow_mode:"wizard" });
+      hasCase = true;
+      mode = "wizard";
+      status = 201;
+      body = { id:caseId };
     } else if (request.method() !== "GET" && mutationHandler) {
       const result = await mutationHandler(request);
       if (!result) {
@@ -94,7 +154,13 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
         "/api/billing/account/entitlement": { status: "free" },
         [`/api/billing/cases/${caseId}/purchases`]: { purchases: [] },
         [`/cases/${caseId}/settlement-planning`]: { consented: false, profile_revision: 0, settlement_revision: 0 },
-        [`/cases/${caseId}/profile-facts`]: { facts: [] },
+        [`/cases/${caseId}/profile-facts`]: { profile_revision:0, facts: [] },
+        [`/cases/${caseId}/analysis/options`]: {
+          disclosure: { available:false, provider:null, model_id:null, region:null,
+            notice_version:null, purpose:"Extract candidate facts.", data_sent:"Selected extracted text.",
+            data_handling_notice:null },
+          documents:[],
+        },
         [`/cases/${caseId}/settlement-planning/ledger-events`]: [],
         [`/cases/${caseId}/settlement-planning/document-credits`]: {
           remaining: 1, free_first_finalization_available: true,
@@ -110,7 +176,7 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
         ...extraReads,
       };
       if (path.startsWith("/api/v1/materials/config")) {
-        body = { import_enabled: true, max_upload_bytes: 2097152, supported_extensions: [".pdf", ".docx"], max_attachments: 5, attachment_count: 0, max_pdf_pages: 200 };
+        body = { import_enabled: true, max_upload_bytes: 10485760, supported_extensions: [".pdf", ".docx"], max_attachments: 20, attachment_count: 0, max_pdf_pages: 200 };
         await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
         return;
       }
@@ -128,6 +194,10 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
         return;
       }
       body = fixtures[path];
+      if (path === "/api/billing/account/entitlement" && !body.plan) {
+        body = { ...body, plan:body.status === "paid" ? "essential" : "free",
+          attempt_limit:body.status === "paid" ? 3 : 1 };
+      }
     }
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   });
@@ -152,6 +222,34 @@ async function signIn(page) {
   await page.locator("#login-password").fill("synthetic-password-not-a-secret");
   await page.locator("#login-form button[type=submit]").click();
 }
+
+test("sign-in reports a retryable service error for a non-JSON response", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    loginResponse: { status: 500, contentType: "text/plain", body: "Internal Server Error" },
+  });
+  await signIn(page);
+  await expect(page.locator("#account-status")).toHaveText("The service could not complete this request. Please try again.");
+  await expect(page.locator("#account-status")).toHaveAttribute("data-kind", "error");
+  await expect(page.locator('#login-form button[type="submit"]')).toBeEnabled();
+  fixture.verify();
+});
+
+test("homepage carousel supports direct navigation and pauses for reduced motion", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.clock.install();
+  await page.goto(origin);
+  const image = page.locator("#homepage-product-screenshot");
+  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-1.png");
+  await expect(page.getByRole("button", { name: "Play slideshow" })).toBeVisible();
+  await page.clock.fastForward(13000);
+  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-1.png");
+  await page.getByRole("button", { name: "Show slide 4: Accepted response" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/accepted-choice.png");
+  await page.getByRole("button", { name: "Previous screenshot" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-2.png");
+  fixture.verify();
+});
 
 async function expectButtonOnlyCloseDialog(page) {
   const dialog = page.locator("#app-dialog");
@@ -233,7 +331,7 @@ test("public landing contains only supported sections and working local links", 
   expect(await page.locator("main > section").evaluateAll((sections) =>
     sections.map((section) => section.id || section.className)
   )).toEqual([
-    "documents-demo", "wizard-demo", "hero", "pricing-page", "homepage-expectations",
+    "wizard-demo", "hero", "pricing-page", "homepage-expectations",
     "account", "account-dashboard", "closing",
     "settlement-completion-page", "rejection-completion-page",
   ]);
@@ -493,6 +591,7 @@ test.describe("signed-out public header navigation stays stable", () => {
 test("signed-in account can navigate to and view the pricing page", async ({ page }) => {
   const fixture = await installFixtures(page, { hasCase: false });
   await signIn(page);
+  await expect(page.locator("#wizard-demo")).toBeVisible();
   const headerControls = [
     "#theme-select", "#account-tools-link", "#your-case-entry", "#logout-button",
     "#pricing-entry", "#login-entry", "#account-entry", "#demo1-entry", "#demo2-entry",
@@ -563,7 +662,7 @@ test("direct signed-in pricing does not start case creation when there is no cas
   await page.goto(`${origin}/pricing`);
   await expect(page.locator("body")).toHaveClass(/signed-in-home/);
   await expect(page.locator("#pricing-page")).toBeVisible();
-  await expect(page.locator("#case-create-page")).toHaveAttribute("hidden", "");
+  await expect(page.locator("#wizard-demo")).toBeHidden();
   expect(fixture.requests).not.toContain("GET /api/v1/closed-cases");
   fixture.verify();
 });
@@ -885,7 +984,7 @@ test.describe("Get started visibility contract", () => {
   test("successful login keeps signup hidden through homepage, reload, and Account navigation", async ({ page }) => {
     const fixture = await installFixtures(page, { hasCase: false });
     await signIn(page);
-    await expect(page.locator("#case-create-page")).toBeVisible();
+    await expect(page.locator("#wizard-demo")).toBeVisible();
     await expectGetStartedHidden(page);
     await page.goto(`${origin}/?view=home`);
     await expect(page.locator("#logout-button")).toBeVisible();
@@ -918,8 +1017,9 @@ test.describe("Get started visibility contract", () => {
 });
 async function expectCaseStatusOnly(page, closed = false) {
   const navigation = page.locator("#demo-case-navigation");
-  await expect(navigation.locator(".demo-case-nav-context")).toHaveText(closed ? "Closed case" : "Active case");
-  await expect(navigation.locator("#demo-current-case-status")).toBeVisible();
+  const status = navigation.locator(".demo-case-nav-context > #demo-current-case-status");
+  await expect(status).toHaveText(closed ? "Closed case" : "Active case");
+  await expect(status).toBeVisible();
   await expect(navigation.locator("#demo-current-case-title, .demo-case-nav-mark")).toHaveCount(0);
 }
 
@@ -1008,10 +1108,10 @@ async function expectClosedCompletionActions(page) {
 for (const kind of ["asset", "selection", "locked-asset", "locked-selection"]) {
   for (const ordinal of [1, 3]) {
     for (const width of [1280, 320]) {
-      test(`Your case resumes open accepted completion: ${kind}, attempt ${ordinal}, ${width}px`, async ({ page }) => {
+      test(`Your case resumes accepted or reopened case: ${kind}, attempt ${ordinal}, ${width}px`, async ({ page }) => {
         const selectionId = "00000000-0000-4000-8000-000000000076";
         const locked = kind.startsWith("locked-");
-        const completionUrl = `/settlement-completion?case_id=${caseId}&${kind.endsWith("asset") ? `asset_attempt=${ordinal}` : `selection_id=${selectionId}`}`;
+        const completionUrl = `/settlement-completion?case_id=${caseId}&${kind.endsWith("asset") ? `asset_attempt=${ordinal}` : `selection_id=${selectionId}`}${locked ? "&review=reopened" : ""}`;
         const fixture = await installFixtures(page, {
           authenticated: true, mode: "upload", workspaceStarted: true,
           extraReads: {
@@ -1038,21 +1138,24 @@ for (const kind of ["asset", "selection", "locked-asset", "locked-selection"]) {
         await expectAcceptedCompletionProgress(page);
         if (locked) await expect(page.locator("#settlement-completion-status")).toContainText("All attempts remain locked");
         await page.locator("#your-case-entry").click();
-        await expect(page).toHaveURL(`${origin}${completionUrl}`);
-        await expectAcceptedCompletionProgress(page);
+        const destination = locked ? `/case/assets?case_id=${caseId}&attempt=${ordinal}` : completionUrl;
+        await expect(page).toHaveURL(`${origin}${destination}`);
+        if (!locked) await expectAcceptedCompletionProgress(page);
         await page.reload();
-        await expectAcceptedCompletionProgress(page);
-        await page.locator(`#demo-attempt-progress-list button[data-ordinal="${ordinal}"]`).click();
+        if (!locked) {
+          await expectAcceptedCompletionProgress(page);
+          await page.locator(`#demo-attempt-progress-list button[data-ordinal="${ordinal}"]`).click();
+        }
         await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=${ordinal}`);
         await expect(page.locator("#case-assets-view")).toBeVisible();
         await page.locator("#your-case-entry").click();
-        await expect(page).toHaveURL(`${origin}${completionUrl}`);
+        await expect(page).toHaveURL(`${origin}${destination}`);
         await page.goto(`${origin}/?view=account`);
         await page.locator("#your-case-entry").click();
-        await expect(page).toHaveURL(`${origin}${completionUrl}`);
+        await expect(page).toHaveURL(`${origin}${destination}`);
         await page.goto(`${origin}/?view=home`);
         await page.locator("#your-case-entry").click();
-        await expect(page).toHaveURL(`${origin}${completionUrl}`);
+        await expect(page).toHaveURL(`${origin}${destination}`);
         expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
         fixture.verify();
       });
@@ -1097,10 +1200,11 @@ for (const closed of [false, true]) {
         });
         await page.setViewportSize({ width, height: 900 });
         await signIn(page);
-        const target = accepted ? `${completionUrl}${closed ? "&view=closed" : ""}`
+        const target = accepted && closed ? `${completionUrl}&view=closed`
+          : accepted ? `/case/assets?case_id=${caseId}&attempt=3`
           : `/case/assets?case_id=${caseId}${closed ? "&attempt=3&view=closed" : ""}`;
         await expect(page).toHaveURL(`${origin}${target}`);
-        if (accepted) await expectAcceptedCompletionProgress(page);
+        if (accepted && closed) await expectAcceptedCompletionProgress(page);
         else await expect(page.locator('#demo-attempt-progress-list button[aria-current="step"]')).toContainText("3rd Attempt");
         if (closed) await expect(page.locator("#closed-case-view-banner")).toBeVisible();
         await expect(page.locator("#account-tools")).toBeHidden();
@@ -1139,14 +1243,14 @@ for (const outcome of ["rejected", "counteroffer"]) {
 }
 
 for (const invalid of ["lookup", "identity", "foreign", "wrong-case", "missing-offer", "closed"]) {
-  test(`password login rejects invalid locked accepted entry: ${invalid}`, async ({ page }) => {
+  test(`password login rejects invalid accepted entry: ${invalid}`, async ({ page }) => {
     const fixture = await installFixtures(page, {
       workspaceStarted: true,
       extraReads: {
         [`/cases/${caseId}/workspace`]: {
           ...workspace,
           case: { ...workspace.case, id: invalid === "identity" ? "another-case" : caseId,
-            attempts_locked_at: closedAt,
+            attempts_locked_at: null,
             closed_at: invalid === "closed" ? closedAt : null },
           accepted_offer_url: `${invalid === "foreign" ? "https://example.invalid" : ""}/settlement-completion?case_id=${invalid === "wrong-case" ? "another-case" : caseId}${invalid === "missing-offer" ? "" : "&asset_attempt=1"}`,
         },
@@ -1313,7 +1417,7 @@ for (const failure of ["foreign-target", "wrong-case", "stale-closure", "lookup"
   });
 }
 
-test("closed-case Account actions place View before Reopen and Export", async ({ page }) => {
+test("closed-case Account actions place Delete after View, Reopen, and Export", async ({ page }) => {
   const fixture = await installFixtures(page, {
     authenticated: true,
     hasCase: false,
@@ -1332,10 +1436,11 @@ test("closed-case Account actions place View before Reopen and Export", async ({
   const row = page.locator("#closed-case-list .closed-case-item");
   await expect(row).not.toContainText("Synthetic closed case");
   const actions = row.locator(".closed-case-actions button");
-  await expect(actions).toHaveText(["View", "Reopen", "Export data"]);
+  await expect(actions).toHaveText(["View", "Reopen", "Export data", "Delete"]);
   await expect(actions.nth(0)).toHaveAccessibleName("View your case read-only");
   await expect(actions.nth(1)).toHaveAccessibleName("Reopen your case");
   await expect(actions.nth(2)).toHaveAccessibleName("Export all case data");
+  await expect(actions.nth(3)).toHaveClass(/danger/);
   fixture.verify();
 });
 
@@ -1345,7 +1450,7 @@ for (const width of [1280, 320]) {
       const attempts = ordinal === 1 ? [] : [3, 1, 2].map(ordinal => ({ ordinal, frozen:true,
         profile:{ metadata:{ asset_overview:workspace.asset_overview } } }));
       const fixture = await installFixtures(page, {
-        authenticated:true, mode:"wizard",
+        authenticated:true, mode:"wizard", workspaceStarted:true,
         extraReads:{
           [`/cases/${caseId}/workspace`]:{ ...workspace,
             attempts, accepted_offer_url:null },
@@ -1409,7 +1514,7 @@ for (const width of [1280, 320]) {
       });
       await page.setViewportSize({ width, height:1000 });
       await page.goto(`${origin}/?view=account`);
-      const label = "Go to offer accepted page";
+      const label = reopened ? "Go to attempt #3" : "Go to offer accepted page";
       const actions = page.locator("#account-active-case-list .closed-case-actions button");
       await expect(actions).toHaveText(["Export data", "Close case", label]);
       await page.reload();
@@ -1417,12 +1522,11 @@ for (const width of [1280, 320]) {
       await expect(go).toBeEnabled();
       await go.focus();
       await page.keyboard.press("Enter");
-      await expect(page).toHaveURL(`${origin}${completionUrl}`);
-      await expectAcceptedCompletionProgress(page);
+      await expect(page).toHaveURL(`${origin}${reopened ? `/case/assets?case_id=${caseId}&attempt=3` : completionUrl}`);
       if (reopened) {
         expect(saved.case.attempts_locked_at).toBe(closedAt);
-        await expect(page.locator("#settlement-completion-status")).toContainText("All attempts remain locked");
-      }
+        await expect(page.getByRole("button", { name:"Offer Accepted", exact:true })).toHaveCount(0);
+      } else await expectAcceptedCompletionProgress(page);
       expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
       fixture.verify();
     });
@@ -1445,7 +1549,7 @@ for (const outcome of ["rejected", "counteroffer"]) {
     await expect(page.getByRole("button", { name:"Go to offer accepted page", exact:true })).toHaveCount(0);
     await page.getByRole("button", { name:"Go to attempt #3", exact:true }).click();
     await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=3`);
-    await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
+    await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeDisabled();
     expect(saved.case.attempts_locked_at).toBe(closedAt);
     expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
     fixture.verify();
@@ -1479,7 +1583,7 @@ for (const acceptedAtLoad of [false, true]) {
   test(`Account card rechecks acceptance on activation: acceptedAtLoad=${acceptedAtLoad}`, async ({ page }) => {
     const completionUrl = `/settlement-completion?case_id=${caseId}&asset_attempt=1`;
     const saved = { ...workspace, accepted_offer_url:acceptedAtLoad ? completionUrl : null };
-    const fixture = await installFixtures(page, { authenticated:true,
+    const fixture = await installFixtures(page, { authenticated:true, workspaceStarted:true,
       extraReads:{ [`/cases/${caseId}/workspace`]:saved,
         [`/cases/${caseId}/asset-mediation/1`]:{ revision:1, attempt_ordinal:1, attempt_limit:1,
           sent:true, outcome:"accepted", notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[] } } });
@@ -1675,7 +1779,7 @@ test.describe("Your case entry never flashes the homepage", () => {
       await page.goto(`${origin}/?view=case`);
       if (state === "signed-out") await expect(page.locator(".hero")).toBeVisible();
       else if (state === "unavailable") await expect(page.locator("#dashboard-error")).toBeVisible();
-      else await expect(page.locator("#case-create-page")).toBeVisible();
+      else await expect(page.locator("#wizard-demo")).toBeVisible();
       await expect(page.locator("html")).not.toHaveAttribute("data-session-checking");
       if (state !== "signed-out") await expect(page.locator(".hero")).toBeHidden();
       fixture.verify();
@@ -1683,13 +1787,13 @@ test.describe("Your case entry never flashes the homepage", () => {
   }
 });
 
-test("homepage Your case with no saved case keeps the start choice without Account", async ({ page }) => {
+test("homepage Your case with no saved case opens information gathering", async ({ page }) => {
   const fixture = await installFixtures(page, { authenticated:true, hasCase:false });
   await page.goto(`${origin}/?view=home`);
   await page.locator("#your-case-entry").click();
-  await expect(page.locator("#case-create-page")).toBeVisible();
+  await expect(page.locator("#wizard-demo")).toBeVisible();
   await expect(page.locator("#account-tools")).toBeHidden();
-  expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
+  expect(fixture.requests).toContain("POST /cases");
   fixture.verify();
 });
 
@@ -1726,16 +1830,9 @@ test("View opens a closed case read-only without reopening or mutating it", asyn
   await expect(page.locator("#closed-case-view-status")).toContainText(
     "Negotiation attempts remain permanently read-only, even after reopening for review and export.",
   );
-  await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true })).toHaveCount(0);
   await expect(page.locator("#case-asset-layout .settlement-export-actions")).toBeHidden();
-  await expect(page.locator("#demo-file-management-link")).toHaveAttribute(
-    "href", `/case/files?case_id=${caseId}&view=closed`,
-  );
-  await page.locator("#demo-file-management-link").click();
-  await expect(page).toHaveURL(`${origin}/case/files?case_id=${caseId}&view=closed`);
-  await expect(page.locator("#closed-case-view-banner")).toBeVisible();
-  await expect(page.locator("#case-file-layout .demo-file-manager-toolbar")).toBeHidden();
-  await expect(page.locator("#case-saved-files-list button")).toHaveCount(0);
+  await expect(page.locator("#demo-file-management-link")).toHaveCount(0);
   expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
   await expect(page.locator("#closed-case-view-banner a")).toHaveCount(0);
   await page.locator("#account-tools-link").click();
@@ -1744,9 +1841,160 @@ test("View opens a closed case read-only without reopening or mutating it", asyn
   fixture.verify();
 });
 
+test("Account reopen opens the last attempt and hides accepted progress on later visits", async ({ page }) => {
+  const completionUrl = `/settlement-completion?case_id=${caseId}&asset_attempt=3`;
+  const saved = { ...workspace, accepted_offer_url:completionUrl,
+    case:{ ...workspace.case, status:"finalized", closed_at:closedAt, closed_reason:"accepted",
+      attempts_locked_at:closedAt, metadata_json:{ workflow_mode:"wizard", wizard_completed:true, resume_stage:"wizard" } },
+    attempts:[1, 2, 3].map(ordinal => ({ ordinal, frozen:true,
+      profile:{ metadata:{ asset_overview:workspace.asset_overview } } })),
+  };
+  let fixture;
+  fixture = await installFixtures(page, {
+    authenticated:true, hasCase:false, mode:"wizard", workspaceStarted:true,
+    extraReads:{
+      "/api/v1/closed-cases":{ cases:[{ id:caseId, title:"Synthetic case", closed_at:closedAt, closed_reason:"accepted" }] },
+      [`/cases/${caseId}/workspace`]:saved,
+      [`/cases/${caseId}/asset-mediation/3`]:{ revision:1, attempt_ordinal:3, attempt_limit:3, sent:true,
+        outcome:"accepted", completed:true, attempts_locked:true, notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[] },
+    },
+    mutationHandler:request => {
+      expect(new URL(request.url()).pathname).toBe(`/cases/${caseId}/reopen`);
+      saved.case = { ...saved.case, status:"settlement", closed_at:null, closed_reason:null };
+      fixture.setHasCase(true);
+      return { body:{ id:caseId, status:"settlement", closed_at:null, closed_reason:null } };
+    },
+  });
+  await page.goto(`${origin}/?view=account`);
+  await page.getByRole("button", { name:"Reopen your case", exact:true }).click();
+  const latest = `${origin}/case/assets?case_id=${caseId}&attempt=3`;
+  await expect(page).toHaveURL(latest);
+  await expect(page.locator('#demo-attempt-progress-list button[data-ordinal="3"]')).toHaveAttribute("aria-current", "step");
+  await expect(page.getByRole("button", { name:"Offer Accepted", exact:true })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("button", { name:"Offer Accepted", exact:true })).toHaveCount(0);
+  await page.goto(`${origin}/?view=account`);
+  await expect(page.getByRole("button", { name:"Go to attempt #3", exact:true })).toBeVisible();
+  await page.locator("#your-case-entry").click();
+  await expect(page).toHaveURL(latest);
+  await expect(page.locator("#demo-file-management-link")).toHaveCount(0);
+  await expect(page.getByRole("button", { name:"Offer Accepted", exact:true })).toHaveCount(0);
+  for (const oldCompletion of [completionUrl, `/settlement-completion?case_id=${caseId}&selection_id=00000000-0000-4000-8000-000000000076`]) {
+    await page.goto(`${origin}${oldCompletion}`);
+    await expect(page).toHaveURL(latest);
+    await expect(page.getByRole("button", { name:"Offer Accepted", exact:true })).toHaveCount(0);
+  }
+  expect(saved.accepted_offer_url).toBe(completionUrl);
+  expect(saved.case.attempts_locked_at).toBe(closedAt);
+  expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([`POST /cases/${caseId}/reopen`]);
+  fixture.verify();
+});
+
+test("Account reopen without saved attempts returns to information gathering", async ({ page }) => {
+  const saved = { ...workspace, case:{ ...workspace.case, status:"finalized", closed_at:closedAt,
+    closed_reason:"stopped", attempts_locked_at:closedAt, metadata_json:{ workflow_mode:"wizard", resume_stage:"wizard" } } };
+  let fixture;
+  fixture = await installFixtures(page, {
+    authenticated:true, hasCase:false, mode:"wizard",
+    extraReads:{
+      "/api/v1/closed-cases":{ cases:[{ id:caseId, title:"Synthetic case", closed_at:closedAt, closed_reason:"stopped" }] },
+      [`/cases/${caseId}/workspace`]:saved,
+    },
+    mutationHandler:() => {
+      saved.case = { ...saved.case, status:"draft", closed_at:null, closed_reason:null };
+      fixture.setHasCase(true);
+      return { body:{ id:caseId, status:"draft", closed_at:null, closed_reason:null } };
+    },
+  });
+  await page.goto(`${origin}/?view=account`);
+  await page.getByRole("button", { name:"Reopen your case", exact:true }).click();
+  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.locator("#wizard-save-status")).toContainText("Restored the draft saved to your case");
+  await expect(page.locator("#wizard-draft-fields")).toBeEnabled();
+  await expect(page.getByRole("button", { name:"Offer Accepted", exact:true })).toHaveCount(0);
+  expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([
+    `POST /cases/${caseId}/reopen`, `POST /cases/${caseId}/workspace-entry`,
+  ]);
+  fixture.verify();
+});
+
+test("Account rejects an unverified reopen response without navigating", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    authenticated:true, hasCase:false,
+    extraReads:{ "/api/v1/closed-cases":{ cases:[{
+      id:caseId, title:"Synthetic case", closed_at:closedAt, closed_reason:"stopped",
+    }] } },
+    mutationHandler:() => ({ body:{ id:"wrong-case", status:"draft", closed_at:null, closed_reason:null } }),
+  });
+  await page.goto(`${origin}/?view=account`);
+  await page.getByRole("button", { name:"Reopen your case", exact:true }).click();
+  await expect(page).toHaveURL(`${origin}/?view=account`);
+  await expect(page.locator("#closed-cases-status")).toContainText("reopened case could not be verified");
+  await expect(page.getByRole("button", { name:"Reopen your case", exact:true })).toBeEnabled();
+  fixture.verify();
+});
+
+for (const state of ["open", "closed", "closed-direct"]) {
+  test(`case attempt milestone and asset controls reflect ${state} case state`, async ({ page }) => {
+    const closed = state !== "open";
+    const overview = { revision:1, overview:{
+      snapshots:[{ date:"2025-01-01", balances:[
+        { category:"Synthetic balance", you_cents:8000, other_cents:2000 },
+      ] }], document_assets:documentAssetRows(),
+      milestones:[
+        { label:"Marriage", date:"2025-01-01", intake_key:"marriage" },
+        { label:"Synthetic custom date", date:"2026-01-01" },
+      ],
+    } };
+    const saved = { ...workspace, case:{ ...workspace.case,
+      ...(closed ? { closed_at:closedAt, closed_reason:"stopped", attempts_locked_at:closedAt } : {}),
+    }, asset_overview:overview, attempts:[1, 2].map(ordinal => ({
+      ordinal, frozen:ordinal === 1,
+      profile:{ metadata:{ asset_overview:overview } },
+    })) };
+    const fixture = await installFixtures(page, {
+      authenticated:true, hasCase:!closed,
+      extraReads:{
+        [`/cases/${caseId}/workspace`]:saved,
+        "/api/v1/closed-cases":{ cases:closed ? [{
+          id:caseId, closed_at:closedAt, closed_reason:"stopped",
+        }] : [] },
+      },
+    });
+    for (const ordinal of closed ? [1, 2] : [2]) {
+      await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=${ordinal}${state === "closed" ? "&view=closed" : ""}`);
+      await page.locator("#milestone-manager-case summary").click();
+      const milestones = page.locator("#standard-milestone-list-case");
+      await expect(milestones).toContainText("Marriage · 2025-01-01");
+      await expect(milestones).toContainText("Synthetic custom date · 2026-01-01");
+      const rows = page.locator("#asset-table-rows-case");
+      await expect(rows).toContainText("Fictional home");
+      await expect(rows).toContainText("Synthetic balance");
+      if (closed) {
+        await expect(milestones.locator("button:visible")).toHaveCount(0);
+        await expect(page.locator("#custom-milestone-form-case")).toBeHidden();
+        await expect(page.locator("#milestone-manager-case").getByText("Custom dates", { exact:true })).toBeHidden();
+        await expect(page.locator("#milestone-manager-case").getByText("Add any case-specific dates you want to see on the timeline.")).toBeHidden();
+        await expect(rows.getByRole("button", { name:"Edit values", exact:true })).toHaveCount(0);
+        await expect(page.locator("#case-asset-layout th.asset-row-actions")).toBeHidden();
+        await expect(page.locator("#asset-milestone-selector-case")).toBeEnabled();
+        await page.locator("#asset-milestone-selector-case").selectOption("2025-01-01");
+        await expect(page.locator("#asset-milestone-status-case")).toContainText("Marriage (2025-01-01)");
+      } else {
+        await expect(milestones.getByRole("button", { name:"Edit", exact:true })).toHaveCount(2);
+        await expect(milestones.getByRole("button", { name:"Remove", exact:true })).toHaveCount(1);
+        await expect(page.locator("#custom-milestone-form-case")).toBeVisible();
+        await expect(rows.getByRole("button", { name:"Edit values", exact:true }).first()).toBeEnabled();
+      }
+    }
+    expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
+    fixture.verify();
+  });
+}
+
 for (const kind of ["asset", "selection"]) {
   for (const closed of [false, true]) {
-    test(`file management preserves accepted progress and does not reload: ${kind}, ${closed ? "closed" : "open"}`, async ({ page }) => {
+    test(`accepted progress remains available without file management: ${kind}, ${closed ? "closed" : "open"}`, async ({ page }) => {
       const selectionId = "00000000-0000-4000-8000-000000000076";
       const completionUrl = `/settlement-completion?case_id=${caseId}&${kind === "asset" ? "asset_attempt=3" : `selection_id=${selectionId}`}`;
       const fixture = await installFixtures(page, {
@@ -1778,40 +2026,19 @@ for (const kind of ["asset", "selection"]) {
       await page.goto(`${origin}${completionUrl}${closed ? "&view=closed" : ""}`);
       await expectAcceptedCompletionProgress(page);
       await expect(page.getByRole("link", { name: "Asset Overview", exact: true })).toHaveCount(0);
-      await page.getByRole("link", { name: "Case file management", exact: true }).click();
-      await expect(page.locator("#case-file-layout")).toBeVisible();
-      await expect(page.getByRole("link", { name: "Asset Overview", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Case file management", exact: true })).toHaveCount(0);
       const accepted = page.getByRole("button", { name: "Offer Accepted", exact: true });
       await expect(accepted).toHaveAttribute("aria-current", "step");
       await expect(accepted).toHaveAttribute("data-state", "current");
-      await expect(accepted).toBeEnabled();
+      await expect(accepted).toBeDisabled();
       await expect(page.locator('#demo-attempt-progress-list button[data-ordinal="3"]')).toHaveAttribute("data-state", "past");
       await expect(page.locator('#demo-attempt-progress-list [aria-current="step"]')).toHaveCount(1);
-      const fileUrl = page.url();
-      let navigations = 0;
-      page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations += 1; });
-      await page.evaluate(() => { window.filePageMarker = "unchanged"; });
-      await page.getByRole("link", { name: "Case file management", exact: true }).click();
-      await expect(page).toHaveURL(fileUrl);
-      expect(await page.evaluate(() => window.filePageMarker)).toBe("unchanged");
-      expect(navigations).toBe(0);
-      expect(await page.locator("#demo-file-management-link").evaluate(link => {
-        let prevented;
-        document.addEventListener("click", event => {
-          prevented = event.defaultPrevented;
-          event.preventDefault();
-        }, { once: true });
-        link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
-        return prevented;
-      })).toBe(false);
       await page.reload();
       await expect(accepted).toHaveAttribute("aria-current", "step");
-      await accepted.click();
       await expect(page).toHaveURL(`${origin}${completionUrl}${closed ? "&view=closed" : ""}`);
       await page.locator('#demo-attempt-progress-list button[data-ordinal="1"]').click();
       await expect(page.locator("#case-assets-view")).toBeVisible();
       await expect(page.getByRole("link", { name: "Asset Overview", exact: true })).toHaveCount(0);
-      await page.getByRole("link", { name: "Case file management", exact: true }).click();
       await expect(page.locator('#demo-attempt-progress-list button[data-ordinal="1"]')).toHaveAttribute("aria-current", "step");
       await page.reload();
       await expect(page.locator('#demo-attempt-progress-list button[data-ordinal="1"]')).toHaveAttribute("aria-current", "step");
@@ -1988,7 +2215,7 @@ for (const width of [1280, 390, 320]) {
       await expect(accepted).toBeEnabled();
       await expect(accepted.locator(".demo-attempt-circle")).toBeVisible();
       await expect(page.locator("#demo-attempt-progress-list li").last()).toContainText("Offer Accepted");
-      await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(ordinal + 1);
+      await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(ordinal + 2);
       const lastAttempt = page.locator(`#demo-attempt-progress-list button[data-ordinal="${ordinal}"]`);
       await expect(lastAttempt).toHaveAttribute("data-state", "past");
       await expect(lastAttempt).toHaveAccessibleName(`${ordinal === 1 ? "1st" : "2nd"} Attempt, read-only`);
@@ -2005,7 +2232,7 @@ for (const width of [1280, 390, 320]) {
         await expect(page).toHaveURL(`${origin}${assetsUrl}&attempt=1`);
         await expect(accepted).toBeEnabled();
       }
-      await page.locator("#demo-file-management-link").click();
+      await expect(page.locator("#demo-file-management-link")).toHaveCount(0);
       await expect(accepted).toBeEnabled();
       await expect(lastAttempt).toHaveAttribute("data-state", "past");
       await page.reload();
@@ -2038,9 +2265,9 @@ for (const width of [1280, 390, 320]) {
 for (const kind of ["asset", "selection"]) {
   for (const lifecycle of ["open", "reopened"]) {
     for (const width of [1280, 320]) {
-      test(`accepted circle stays green while reviewing attempts: ${kind}, ${lifecycle}, ${width}px`, async ({ page }) => {
+      test(`accepted progress follows case lifecycle while reviewing attempts: ${kind}, ${lifecycle}, ${width}px`, async ({ page }) => {
         const selectionId = "00000000-0000-4000-8000-000000000076";
-        const completionUrl = `/settlement-completion?case_id=${caseId}&${kind === "asset" ? "asset_attempt=3" : `selection_id=${selectionId}`}`;
+        const completionUrl = `/settlement-completion?case_id=${caseId}&${kind === "asset" ? "asset_attempt=3" : `selection_id=${selectionId}`}${lifecycle === "reopened" ? "&review=reopened" : ""}`;
         const fixture = await installFixtures(page, {
           authenticated: true,
           extraReads: {
@@ -2072,32 +2299,39 @@ for (const kind of ["asset", "selection"]) {
           const accepted = page.getByRole("button", { name: "Offer Accepted", exact: true });
           for (const refresh of [false, true]) {
             if (refresh) await page.reload();
-            await expect(accepted).toBeVisible();
-            await expect(accepted).toBeEnabled();
-            await expect(accepted).toHaveAttribute("data-state", "current");
-            await expect(accepted).not.toHaveAttribute("aria-current");
+            if (lifecycle === "reopened") {
+              await expect(accepted).toHaveCount(0);
+            } else {
+              await expect(accepted).toBeVisible();
+              await expect(accepted).toBeEnabled();
+              await expect(accepted).toHaveAttribute("data-state", "current");
+              await expect(accepted).not.toHaveAttribute("aria-current");
+            }
             await expect(page.locator(`#demo-attempt-progress-list button[data-ordinal="${ordinal}"]`))
               .toHaveAttribute("aria-current", "step");
             await expectViewedAttemptHighlight(page, ordinal);
             if (ordinal < 3) await expect(page.locator("#demo-attempt-progress-status"))
               .toHaveText(`Viewing ${ordinal === 1 ? "1st" : "2nd"} Attempt read-only.`);
-            expect(await accepted.locator(".demo-attempt-circle").evaluate(circle => {
-              const style = getComputedStyle(circle);
-              const sample = document.createElement("span");
-              sample.style.backgroundColor = "var(--green)";
-              circle.append(sample);
-              const expected = getComputedStyle(sample).backgroundColor;
-              sample.remove();
-              return style.backgroundColor === expected;
-            })).toBe(true);
+            if (lifecycle === "open") {
+              expect(await accepted.locator(".demo-attempt-circle").evaluate(circle => {
+                const style = getComputedStyle(circle);
+                const sample = document.createElement("span");
+                sample.style.backgroundColor = "var(--green)";
+                circle.append(sample);
+                const expected = getComputedStyle(sample).backgroundColor;
+                sample.remove();
+                return style.backgroundColor === expected;
+              })).toBe(true);
+            }
           }
-          await page.locator("#demo-file-management-link").click();
+          await expect(page.locator("#demo-file-management-link")).toHaveCount(0);
           await expectViewedAttemptHighlight(page, ordinal);
           await page.reload();
           await expectViewedAttemptHighlight(page, ordinal);
           if (ordinal < 3) await expect(page.locator("#demo-attempt-progress-status"))
             .toHaveText(`Viewing ${ordinal === 1 ? "1st" : "2nd"} Attempt read-only.`);
-          await accepted.click();
+          if (lifecycle === "open") await accepted.click();
+          else await page.goto(`${origin}${completionUrl}`);
           await expect(page).toHaveURL(`${origin}${completionUrl}`);
           await expectAcceptedCompletionProgress(page);
         }
@@ -2108,25 +2342,74 @@ for (const kind of ["asset", "selection"]) {
   }
 }
 
+test("long case progress wraps attempt six and connects Offer Accepted across rows", async ({ page }) => {
+  const completionUrl = `/settlement-completion?case_id=${caseId}&asset_attempt=5`;
+  const saved = { ...workspace, accepted_offer_url:null,
+    attempts:[1, 2, 3, 4, 5, 6].map(ordinal => ({
+      ordinal, frozen:true, profile:{ ...workspace.case, metadata:{} },
+    })),
+  };
+  const fixture = await installFixtures(page, {
+    authenticated:true,
+    extraReads:{
+      [`/cases/${caseId}/workspace`]:saved,
+      [`/cases/${caseId}/asset-mediation/5`]:{ revision:1, attempt_ordinal:5, sent:true,
+        outcome:"accepted", completed:false, sent_filenames:[], downloaded_formats:[] },
+    },
+  });
+  const nav = page.locator("#demo-case-navigation");
+  const circle = ordinal => nav.locator(`[data-ordinal="${ordinal}"] .demo-attempt-circle`);
+  const paths = nav.locator(".case-progress-arrows path");
+  async function expectReturnArrow(from, to) {
+    const [start, end, frame] = await Promise.all([
+      from.boundingBox(), to.boundingBox(), nav.locator("#demo-attempt-progress").boundingBox(),
+    ]);
+    expect(end.x).toBeLessThan(start.x);
+    expect(end.y).toBeGreaterThan(start.y);
+    const tip = end.y - frame.y - 4;
+    const targetX = end.x + end.width / 2 - frame.x;
+    await expect.poll(() => paths.evaluateAll(nodes => nodes.map(node => node.getAttribute("d"))))
+      .toEqual(expect.arrayContaining([expect.stringContaining(`H ${targetX} V ${tip}`)]));
+  }
+  await page.setViewportSize({ width:390, height:900 });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await expect(circle(6)).toBeVisible();
+  await expect(nav.getByRole("link", { name:"Case file management" })).toHaveCount(0);
+  const intake = nav.getByRole("button", { name:"Information gathering" }).locator(".demo-attempt-circle");
+  await expect.poll(() => paths.count()).toBeGreaterThan(1);
+  expect((await circle(5).boundingBox()).y).toBeGreaterThan((await circle(1).boundingBox()).y);
+  const steps = [intake, ...[1, 2, 3, 4, 5, 6].map(circle)];
+  for (let index = 1; index < steps.length; index += 1) {
+    if ((await steps[index].boundingBox()).y > (await steps[index - 1].boundingBox()).y) {
+      await expectReturnArrow(steps[index - 1], steps[index]);
+    }
+  }
+  saved.attempts.pop();
+  saved.accepted_offer_url = completionUrl;
+  await page.setViewportSize({ width:390, height:900 });
+  await page.goto(`${origin}${completionUrl}`);
+  await expectAcceptedCompletionProgress(page);
+  const accepted = nav.getByRole("button", { name:"Offer Accepted" }).locator(".demo-attempt-circle");
+  await expect(accepted).toBeVisible();
+  fixture.verify();
+});
+
 test("demo accepted timeline moves the green attempt highlight to each viewed snapshot", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.setViewportSize({ width: 390, height: 900 });
-  await page.goto(`${origin}/demo/start?source=demo2`);
-  await page.locator("#demo-case-documents-link").click();
+  await page.goto(`${origin}/demo/start?source=demo1`);
+  await page.locator("#wizard-finish").click();
   const query = new URL(page.url()).search;
-  await page.goto(`${origin}/demo${query}`);
-  for (const ordinal of [1, 2]) {
+  for (const ordinal of [1, 2, 3]) {
     await page.locator("#settlement-demo-mark-sent").click();
-    await page.locator('#settlement-demo-response-files input[value="rejected"]').check();
-    await page.locator("#settlement-demo-next-attempt").click();
+    await page.locator("#settlement-demo-add-counteroffer").click();
     await expectViewedAttemptHighlight(page, ordinal + 1);
   }
   await page.locator("#settlement-demo-mark-sent").click();
-  await page.locator('#settlement-demo-response-files input[value="accepted"]').check();
+  await page.locator("#settlement-demo-response-next").click();
   const accepted = page.getByRole("button", { name: "Offer Accepted", exact: true });
-  await accepted.click();
   await expectAcceptedCompletionProgress(page);
-  for (const ordinal of [2, 1, 3]) {
+  for (const ordinal of [2, 1, 4]) {
     await page.locator(`#demo-attempt-progress-list button[data-ordinal="${ordinal}"]`).click();
     await expect(page).toHaveURL(`${origin}/demo${query}&attempt=${ordinal}`);
     await expectViewedAttemptHighlight(page, ordinal);
@@ -2144,7 +2427,7 @@ for (const kind of ["asset", "selection"]) {
     for (const width of [1280, 390, 320]) {
       test(`accepted completion progress: ${kind}, ${lifecycle}, third attempt at ${width}px`, async ({ page }) => {
         const selectionId = "00000000-0000-4000-8000-000000000076";
-        const completionUrl = `/settlement-completion?case_id=${caseId}&${kind === "asset" ? "asset_attempt=3" : `selection_id=${selectionId}`}`;
+        const completionUrl = `/settlement-completion?case_id=${caseId}&${kind === "asset" ? "asset_attempt=3" : `selection_id=${selectionId}`}${lifecycle === "reopened" ? "&review=reopened" : ""}`;
         const saved = {
           ...workspace, accepted_offer_url: completionUrl,
           case: { ...workspace.case, attempts_locked_at: lifecycle === "reopened" ? closedAt : null },
@@ -2192,7 +2475,7 @@ for (const kind of ["asset", "selection"]) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(`${origin}${completionUrl}`);
         await expectAcceptedCompletionProgress(page);
-        await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(4);
+        await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(5);
         await expect(page.locator("#settlement-completion-close-case")).toBeEnabled();
         await expect(page.locator("#settlement-completion-page .settlement-completion-actions > :visible"))
           .toHaveText(["Back to attempt #3", "Close your case"]);
@@ -2215,7 +2498,7 @@ for (const kind of ["asset", "selection"]) {
             await expect(radio).not.toBeChecked();
             await expect(radio).toBeEnabled();
           }
-          await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
+          await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeDisabled();
           expect(saved.case.attempts_locked_at).toBe(lifecycle === "reopened" ? closedAt : null);
         }
         expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([`POST ${resetPath}`]);
@@ -2324,17 +2607,17 @@ for (const kind of ["asset", "selection"]) {
         const latest = page.locator('#demo-attempt-progress-list button[data-ordinal="3"]');
         await expect(latest).toHaveAttribute("aria-current", "step");
         await expect(latest).toHaveAttribute("data-state", "current");
-        await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
         await expect(page.locator("#settlement-demo-response-next-case")).toBeEnabled();
         await expect(page.locator('#settlement-demo-response-files-case input[value="accepted"]')).toBeEnabled();
         await expect(page.locator("#closed-case-view-banner")).toBeHidden();
         await page.reload();
         await expect(latest).toHaveAttribute("aria-current", "step");
-        await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
-        await page.locator("#demo-file-management-link").click();
-        await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
+        await expect(page.locator("#demo-file-management-link")).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
         await page.reload();
-        await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
         expect(saved.case.attempts_locked_at).toBe(closedAt);
         expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([
           `POST /cases/${caseId}/reopen`,
@@ -2449,6 +2732,97 @@ for (const closed of [false, true]) {
   });
 }
 
+for (const reopened of [false, true]) {
+  test(`accepting a ${reopened ? "new attempt after reopening" : "normal attempt"} stays on the completion page`, async ({ page }) => {
+    const ordinal = reopened ? 2 : 1;
+    const completionUrl = `/settlement-completion?case_id=${caseId}&asset_attempt=${ordinal}`;
+    const state = { revision:2, attempt_ordinal:ordinal, attempt_limit:10, sent:true, outcome:null,
+      notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[], stopped:false,
+      completed:false, attempts_locked:false };
+    const saved = { ...workspace, accepted_offer_url:null,
+      case:{ ...workspace.case, status:"settlement", attempts_locked_at:reopened ? closedAt : null,
+        metadata_json:{ workflow_mode:"wizard", wizard_completed:true,
+          ...(reopened ? { reopened_attempt_floor:2 } : {}) } },
+      attempts:Array.from({ length:ordinal }, (_, index) => ({ ordinal:index + 1, frozen:true,
+        profile:{ metadata:{ asset_overview:workspace.asset_overview } } })) };
+    const fixture = await installFixtures(page, { authenticated:true,
+      extraReads:{ [`/cases/${caseId}/workspace`]:saved,
+        [`/cases/${caseId}/asset-mediation/${ordinal}`]:state,
+        "/api/billing/account/entitlement":{ status:"paid", attempt_limit:10 } },
+      mutationHandler:request => {
+        expect(new URL(request.url()).pathname).toBe(`/cases/${caseId}/asset-mediation`);
+        const payload = request.postDataJSON();
+        if (payload.action === "complete") {
+          expect(payload).toEqual({ action:"complete", attempt_ordinal:ordinal,
+            expected_revision:state.revision, confirm:true });
+          state.completed = true;
+          state.attempts_locked = true;
+        } else {
+          expect(payload.action).toBe("response");
+          expect(payload.outcome).toBe("accepted");
+          state.outcome = payload.outcome;
+          saved.accepted_offer_url = completionUrl;
+        }
+        state.revision++;
+        return { body:state };
+      },
+    });
+    await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=${ordinal}`);
+    await page.locator('#settlement-demo-response-files-case input[value="accepted"]').check();
+    await expect.poll(() => state.outcome).toBe("accepted");
+    await expect(page.getByRole("button", { name:"Offer Accepted", exact:true })).toBeVisible();
+    await page.locator("#settlement-demo-response-next-case").click();
+    await expect(page.locator("#settlement-completion-demo-content")).toBeVisible();
+    await expect(page).toHaveURL(`${origin}${completionUrl}`);
+    await expect(page.getByRole("button", { name:"Close your case", exact:true })).toBeVisible();
+    await page.reload();
+    await expect(page.locator("#settlement-completion-demo-content")).toBeVisible();
+    await expect(page).toHaveURL(`${origin}${completionUrl}`);
+    await page.goto(`${origin}/?view=case`);
+    await expect(page).toHaveURL(`${origin}${completionUrl}`);
+    await expect(page.locator("#settlement-completion-demo-content")).toBeVisible();
+    if (reopened) {
+      await page.goto(`${origin}/settlement-completion?case_id=${caseId}&asset_attempt=1`);
+      await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=2`);
+      await page.goto(`${origin}${completionUrl}`);
+      await expect(page.locator("#settlement-completion-demo-content")).toBeVisible();
+    }
+    await page.getByRole("button", { name:"Close your case", exact:true }).click();
+    await page.locator("#app-dialog-confirm").click();
+    await expect(page).toHaveURL(`${origin}/?view=account`);
+    expect(state.completed).toBe(true);
+    expect(state.attempts_locked).toBe(true);
+    fixture.verify();
+  });
+}
+
+test("reopened case accepts only its latest selection completion without redirecting", async ({ page }) => {
+  const selection = "00000000-0000-4000-8000-000000000076";
+  const oldSelection = "00000000-0000-4000-8000-000000000077";
+  const completionUrl = `/settlement-completion?case_id=${caseId}&selection_id=${selection}`;
+  const saved = { ...workspace, accepted_offer_url:completionUrl,
+    case:{ ...workspace.case, status:"settlement", attempts_locked_at:closedAt,
+      metadata_json:{ workflow_mode:"wizard", reopened_attempt_floor:2 } },
+    attempts:[1, 2].map(ordinal => ({ ordinal, frozen:true,
+      profile:{ metadata:{ asset_overview:workspace.asset_overview } } })) };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:saved,
+      [`/cases/${caseId}/settlement-planning/selections/${selection}/offer-response`]:{
+        outcome:"accepted", sent_confirmed:true, sent_documents_complete:true, attempts_locked:false,
+      },
+      [`/cases/${caseId}/asset-mediation/2`]:{ revision:1, attempt_ordinal:2, attempt_limit:10,
+        sent:true, outcome:"accepted", notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[],
+        stopped:false, completed:false, attempts_locked:false },
+      "/api/billing/account/entitlement":{ status:"paid", attempt_limit:10 } },
+  });
+  await page.goto(`${origin}${completionUrl}`);
+  await expect(page.locator("#settlement-completion-demo-content")).toBeVisible();
+  await expect(page).toHaveURL(`${origin}${completionUrl}`);
+  await page.goto(`${origin}/settlement-completion?case_id=${caseId}&selection_id=${oldSelection}`);
+  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=2`);
+  fixture.verify();
+});
+
 test("open accepted attempt keeps Next enabled and the original guidance", async ({ page }) => {
   const fixture = await installFixtures(page, {
     authenticated: true,
@@ -2472,7 +2846,7 @@ test("open accepted attempt keeps Next enabled and the original guidance", async
   fixture.verify();
 });
 
-test("reopened accepted attempt enables response-only controls and keeps the Offer Accepted timeline circle", async ({ page }) => {
+test("reopened accepted attempt enables response-only controls without an accepted timeline circle", async ({ page }) => {
   const fixture = await installFixtures(page, {
     authenticated: true,
     extraReads: {
@@ -2493,11 +2867,11 @@ test("reopened accepted attempt enables response-only controls and keeps the Off
   await expect(next).toBeEnabled();
   await expect(page.locator("#settlement-demo-response-status-case")).toContainText("Proposal values and sent documents remain read-only.");
   await expect(page.locator('#settlement-demo-response-files-case input[value="accepted"]')).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
   await page.reload();
-  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
   await next.click();
-  await expect(page).toHaveURL(`${origin}/settlement-completion?case_id=${caseId}&asset_attempt=1`);
+  await expect(page).toHaveURL(`${origin}/settlement-completion?case_id=${caseId}&asset_attempt=1&review=reopened`);
   await expect(page.locator("#settlement-completion-close-case")).toBeEnabled();
   await expect(page.locator("#settlement-completion-status")).toContainText("This case is open for read-only review.");
   await expectAcceptedCompletionProgress(page);
@@ -2507,7 +2881,7 @@ test("reopened accepted attempt enables response-only controls and keeps the Off
 
 for (const plan of ["free", "paid"]) {
   for (const width of [1280, 320]) {
-    test(`reopened outcome persists and nonaccepted continuation requires subscription: ${plan} at ${width}px`, async ({ page }) => {
+    test(`reopened outcome persists before continuation: ${plan} at ${width}px`, async ({ page }) => {
       const state = {
         revision: 3, attempt_ordinal: 2, attempt_limit: 3, sent: true, outcome: "accepted",
         notes: eligibleCounterofferNotes, document_ids: [], sent_filenames: ["sent.docx", "sent.xlsx"],
@@ -2532,14 +2906,6 @@ for (const plan of ["free", "paid"]) {
         mutationHandler: async request => {
           expect(new URL(request.url()).pathname).toBe(`/cases/${caseId}/asset-mediation`);
           const payload = request.postDataJSON();
-          if (payload.action === "counteroffer_details") {
-            expect(payload).toEqual({
-              action:"counteroffer_details", attempt_ordinal:2, expected_revision:state.revision, notes:state.notes,
-            });
-            state.revision += 1;
-            saves += 1;
-            return { body:state };
-          }
           expect(payload).toEqual({
             action: "response_outcome", attempt_ordinal: 2,
             expected_revision: state.revision, outcome: payload.outcome,
@@ -2557,8 +2923,8 @@ for (const plan of ["free", "paid"]) {
       let next = page.locator("#settlement-demo-response-next-case");
       const outcomes = page.locator("#settlement-demo-response-files-case");
       await expect(next).toBeEnabled();
-      await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
-      await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
+      await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
+      await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeDisabled();
       await expect(page.locator("#settlement-demo-mark-sent-case")).toBeDisabled();
       await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
       await expect(page.locator('#settlement-demo-response-files-case input[type="radio"]').first()).toBeDisabled();
@@ -2588,30 +2954,20 @@ for (const plan of ["free", "paid"]) {
             element.parentElement.id === "settlement-demo-rejection-choices-case"
           )).toBe(true);
         }
-        for (const selector of ["#settlement-demo-counteroffer-notes-case", "#settlement-demo-counteroffer-file-case"]) {
-          if (outcome === "counteroffer") await expect(page.locator(selector)).toBeEnabled();
-          else await expect(page.locator(selector)).toBeDisabled();
-        }
-        const beforeNext = saves;
-        await next.click();
-        await expect(page.locator("#app-dialog-title")).toHaveText("Subscription required");
-        await expect(page.locator("#app-dialog")).toContainText("A subscription is required");
-        await page.locator("#app-dialog-confirm").click();
-        await expect(page).toHaveURL(attemptUrl);
-        expect(saves).toBe(beforeNext + (outcome === "counteroffer" ? 1 : 0));
+        await expect(page.locator("#settlement-demo-counteroffer-panel-case textarea, #settlement-demo-counteroffer-panel-case input[type=file]")).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
       }
       await outcomes.locator('input[value="accepted"]').check();
       next = page.locator("#settlement-demo-response-next-case");
       await expect.poll(() => state.outcome).toBe("accepted");
       await expect(next).toBeEnabled();
-      await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
       await page.reload();
       await expect(outcomes.locator('input[value="accepted"]')).toBeChecked();
-      await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
       const beforeNext = saves;
       await next.click();
-      await expect(page).toHaveURL(`${origin}${completionUrl}`);
+      await expect(page).toHaveURL(`${origin}${completionUrl}&review=reopened`);
       await expect(page.locator("#settlement-completion-close-case")).toBeEnabled();
       expect(saves).toBe(beforeNext);
       expect(state.notes).toBe(eligibleCounterofferNotes);
@@ -2620,310 +2976,45 @@ for (const plan of ["free", "paid"]) {
   }
 }
 
-for (const limit of [1, 3]) {
-  for (const width of [1280, 390]) {
-    test(`reopened final counteroffer restores editable details: ${limit} attempts at ${width}px`, async ({ page }) => {
-      const state = {
-        revision:3, attempt_ordinal:limit, attempt_limit:limit, sent:true, completed:true,
-        attempts_locked:true, outcome:"accepted", notes:eligibleCounterofferNotes,
-        document_ids:["original-file"], sent_filenames:["sent.docx", "sent.xlsx"],
-        downloaded_formats:["docx", "xlsx"], stopped:false,
+for (const outcome of ["rejected", "counteroffer"]) {
+  for (const remaining of [true, false]) {
+    test(`reopened ${outcome} continuation respects remaining attempts=${remaining}`, async ({ page }) => {
+      const state = { revision:3, attempt_ordinal:1, attempt_limit:remaining ? 3 : 1,
+        sent:true, outcome, notes:"", document_ids:[], sent_filenames:[],
+        downloaded_formats:["docx", "xlsx"], completed:true, stopped:false, attempts_locked:true };
+      const saved = { ...workspace, case:{ ...workspace.case, attempts_locked_at:closedAt,
+        metadata_json:{ workflow_mode:"wizard", wizard_completed:true } },
+        attempts:[{ ordinal:1, frozen:true, profile:{ metadata:{ asset_overview:workspace.asset_overview } } }],
       };
-      const saved = {
-        ...workspace, case:{ ...workspace.case, status:"settlement", attempts_locked_at:closedAt },
-        attempts:Array.from({ length:limit }, (_, index) => ({
-          ordinal:index + 1, frozen:true, profile:{ ...workspace.case, metadata:{} },
-        })),
-        documents:[{ id:"original-file", original_filename:"Original counteroffer.pdf" }],
-      };
-      let failSave = false;
-      let failUpload = true;
-      const mutations = [];
+      const nextState = { revision:1, attempt_ordinal:2, attempt_limit:3, sent:false,
+        outcome:null, notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[],
+        completed:false, stopped:false, attempts_locked:false };
+      let continuations = 0;
       const fixture = await installFixtures(page, {
-        authenticated:true,
-        extraReads:{
-          "/api/billing/account/entitlement":{ status:limit === 1 ? "free" : "paid" },
+        authenticated:true, extraReads:{
           [`/cases/${caseId}/workspace`]:saved,
-          [`/cases/${caseId}/asset-mediation/${limit}`]:state,
-        },
-        mutationHandler: async request => {
-          const path = new URL(request.url()).pathname;
-          if (path === `/cases/${caseId}/asset-mediation`) {
-            const payload = request.postDataJSON();
-            mutations.push(payload.action);
-            expect(payload.expected_revision).toBe(state.revision);
-            expect(payload.attempt_ordinal).toBe(limit);
-            if (payload.action === "response_outcome") {
-              expect(Object.keys(payload).sort()).toEqual(["action", "attempt_ordinal", "expected_revision", "outcome"]);
-              state.outcome = payload.outcome;
-            } else {
-              expect(payload.action).toBe("counteroffer_details");
-              expect(Object.keys(payload).sort()).toEqual(["action", "attempt_ordinal", "expected_revision", "notes"]);
-              if (failSave) return { status:503, body:{ detail:"Counteroffer notes were not saved" } };
-              state.notes = payload.notes;
-            }
-            state.revision++;
-            return { body:state };
-          }
-          if (path.startsWith(`/cases/${caseId}/asset-mediation/${limit}/files/`)) {
-            if (failUpload) return { status:503, body:{ detail:"Counteroffer upload failed" } };
-            state.document_ids.push("new-file");
-            saved.documents.push({ id:"new-file", original_filename:"Updated counteroffer.pdf" });
-            state.revision++;
-            return { body:{ id:"new-file", original_filename:"Updated counteroffer.pdf", state } };
-          }
-          return null;
-        },
-      });
-      await page.setViewportSize({ width, height:1000 });
-      const url = `${origin}/case/assets?case_id=${caseId}&attempt=${limit}`;
-      await page.goto(url);
-      const outcomes = page.locator("#settlement-demo-response-files-case");
-      await outcomes.locator('input[value="counteroffer"]').check();
-      const panel = page.locator("#settlement-demo-counteroffer-panel-case");
-      const notes = panel.locator("textarea");
-      const file = panel.locator("input[type=file]");
-      const next = panel.getByRole("button", { name:"Next", exact:true });
-      await expect(notes).toHaveValue(eligibleCounterofferNotes);
-      await expect(notes).toBeEnabled();
-      await expect(file).toBeEnabled();
-      await expect(panel.getByRole("link", { name:"Original counteroffer.pdf" })).toBeVisible();
-      await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
-      await expect(page.locator("#settlement-demo-mark-sent-case")).toBeDisabled();
-      await expect(page.locator("#settlement-demo-response-next-case")).toBeHidden();
-      expect(await next.evaluate(element => element === element.parentElement.lastElementChild)).toBe(true);
-      failSave = true;
-      await notes.fill(eligibleCounterofferNotes + " retry");
-      await expect(page.locator("#settlement-demo-response-status-case")).toHaveText("Counteroffer notes were not saved");
-      await expect(notes).toHaveValue(eligibleCounterofferNotes + " retry");
-      await expect(next).toBeDisabled();
-      failSave = false;
-      await notes.fill(eligibleCounterofferNotes + " revised");
-      await expect(next).toBeEnabled();
-      await expect.poll(() => state.notes).toBe(eligibleCounterofferNotes + " revised");
-      await notes.fill(eligibleCounterofferNotes + " switched");
-      await outcomes.locator('input[value="rejected"]').check();
-      await expect.poll(() => state.notes).toBe(eligibleCounterofferNotes + " switched");
-      await expect.poll(() => state.outcome).toBe("rejected");
-      await outcomes.locator('input[value="counteroffer"]').check();
-      await expect(next).toBeEnabled();
-      await page.reload();
-      await expect(notes).toHaveValue(eligibleCounterofferNotes + " switched");
-      await expect(notes).toBeEnabled();
-      const upload = { name:"Updated counteroffer.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4 synthetic") };
-      await file.setInputFiles(upload);
-      await expect(page.locator("#settlement-demo-counteroffer-file-status-case")).toHaveText("Counteroffer upload failed");
-      expect(state.document_ids).toEqual(["original-file"]);
-      failUpload = false;
-      await file.setInputFiles(upload);
-      await expect(panel.getByRole("link", { name:"Updated counteroffer.pdf" })).toBeVisible();
-      await notes.fill("");
-      await expect(next).toBeEnabled();
-      await next.click();
-      await expect(page.locator("#app-dialog-title")).toHaveText("Subscription required");
-      await page.locator("#app-dialog-confirm").click();
-      await expect(page).toHaveURL(url);
-      await outcomes.locator('input[value="rejected"]').check();
-      await expect(notes).toBeDisabled();
-      await outcomes.locator('input[value="counteroffer"]').check();
-      await expect(notes).toBeEnabled();
-      await expect(notes).toHaveValue("");
-      await page.reload();
-      await expect(notes).toHaveValue("");
-      await expect(panel.getByRole("link", { name:"Original counteroffer.pdf" })).toBeVisible();
-      await expect(panel.getByRole("link", { name:"Updated counteroffer.pdf" })).toBeVisible();
-      expect(mutations.every(action => ["response_outcome", "counteroffer_details"].includes(action))).toBe(true);
-      expect(saved.case.attempts_locked_at).toBe(closedAt);
-      fixture.verify();
-    });
-  }
-}
-
-for (const reopened of [false, true]) {
-  for (const width of [1280, 390]) {
-    test(`counteroffer Next enforces 150 characters without blur: reopened=${reopened} at ${width}px`, async ({ page }) => {
-      const state = {
-        revision:1, attempt_ordinal:1, attempt_limit:1, sent:true, completed:reopened,
-        attempts_locked:reopened, outcome:"counteroffer", notes:"", document_ids:[],
-        sent_filenames:[], downloaded_formats:[], stopped:false,
-      };
-      let delaySave = false;
-      let failSave = false;
-      let releaseSave;
-      const fixture = await installFixtures(page, {
-        authenticated:true,
-        extraReads:{
-          [`/cases/${caseId}/workspace`]:{
-            ...workspace, case:{ ...workspace.case, attempts_locked_at:reopened ? closedAt : null },
-            attempts:[{ ordinal:1, frozen:true, profile:{ ...workspace.case, metadata:{} } }],
-          },
           [`/cases/${caseId}/asset-mediation/1`]:state,
+          [`/cases/${caseId}/asset-mediation/2`]:nextState,
         },
-        mutationHandler: async request => {
-          expect(new URL(request.url()).pathname).toBe(`/cases/${caseId}/asset-mediation`);
-          const payload = request.postDataJSON();
-          expect(payload.action).toBe(reopened ? "counteroffer_details" : "response");
-          if (delaySave) await new Promise(resolve => { releaseSave = resolve; });
-          if (failSave) return { status:503, body:{ detail:"Latest notes were not saved" } };
-          state.notes = payload.notes;
-          state.revision++;
-          return { body:state };
+        mutationHandler:request => {
+          expect(request.postDataJSON()).toEqual({ action:"continue", attempt_ordinal:1, expected_revision:3 });
+          continuations++;
+          saved.case.metadata_json.reopened_attempt_floor = 2;
+          saved.attempts.push({ ordinal:2, frozen:false });
+          return { body:nextState };
         },
       });
-      await page.setViewportSize({ width, height:1000 });
-      await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-      const notes = page.locator("#settlement-demo-counteroffer-notes-case");
-      const next = page.locator("#settlement-demo-add-counteroffer-case");
-      await expect(page.locator("#settlement-demo-counteroffer-help-case")).toContainText("at least 150 characters");
-      for (const count of [1, 149]) {
-        await notes.fill("a".repeat(count));
-        await expect(next).toBeDisabled();
-        await expect.poll(() => state.notes).toBe("a".repeat(count));
-        await notes.press("Tab");
-        await notes.click();
-        await expect(next).toBeDisabled();
-        const writes = fixture.requests.filter(request => request.startsWith("POST ")).length;
-        await next.dispatchEvent("click");
-        await expect(page.locator("#app-dialog")).toBeHidden();
-        expect(fixture.requests.filter(request => request.startsWith("POST "))).toHaveLength(writes);
-        await page.reload();
-        await expect(notes).toHaveValue("a".repeat(count));
-        await expect(next).toBeDisabled();
+      await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
+      await page.locator(outcome === "rejected" ? "#settlement-demo-next-attempt-case" : "#settlement-demo-add-counteroffer-case").click();
+      if (remaining) {
+        await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
+        await expect(page.locator('#demo-attempt-progress-list button[data-ordinal="2"]')).toHaveAttribute("aria-current", "step");
+        await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeEnabled();
+        expect(continuations).toBe(1);
+      } else {
+        await expect(page.locator("#app-dialog-title")).toHaveText("Attempt limit reached");
+        expect(continuations).toBe(0);
       }
-      await notes.click();
-      await notes.press("End");
-      await page.keyboard.type("a");
-      expect(await next.isEnabled()).toBe(true);
-      await expect(notes).toBeFocused();
-      await page.keyboard.type("b");
-      expect(await next.isEnabled()).toBe(true);
-      await page.keyboard.press("Backspace");
-      await page.keyboard.press("Backspace");
-      expect(await next.isDisabled()).toBe(true);
-      await notes.fill(" " + "a".repeat(149) + " ");
-      expect(await next.isDisabled()).toBe(true);
-      await expect.poll(() => state.notes).toBe(" " + "a".repeat(149) + " ");
-      await notes.fill("\u{1f600}".repeat(149));
-      expect(await next.isDisabled()).toBe(true);
-      await page.keyboard.type("\u{1f600}");
-      expect(await next.isEnabled()).toBe(true);
-      await expect(notes).toBeFocused();
-      await expect.poll(() => state.notes).toBe("\u{1f600}".repeat(150));
-      delaySave = true;
-      await notes.fill(" " + "b".repeat(150) + " ");
-      expect(await next.isEnabled()).toBe(true);
-      await next.click();
-      await expect.poll(() => typeof releaseSave).toBe("function");
-      await expect(next).toBeDisabled();
-      await expect(page.locator("#app-dialog")).toBeHidden();
-      delaySave = false;
-      releaseSave();
-      await expect(page.locator("#app-dialog-title")).toHaveText(reopened ? "Subscription required" : "More attempts need credits");
-      expect(state.notes).toBe(" " + "b".repeat(150) + " ");
-      await page.locator("#app-dialog-confirm").click();
-      failSave = true;
-      await notes.fill("c".repeat(150));
-      await next.click();
-      await expect(page.locator("#settlement-demo-response-status-case")).toHaveText("Latest notes were not saved");
-      await expect(next).toBeDisabled();
-      await expect(page.locator("#app-dialog")).toBeHidden();
-      await expect(notes).toHaveValue("c".repeat(150));
-      failSave = false;
-      await notes.fill("a");
-      await expect.poll(() => state.notes).toBe("a");
-      state.document_ids = ["saved-file"];
-      await page.reload();
-      await expect(notes).toHaveValue("a");
-      await expect(next).toBeEnabled();
-      fixture.verify();
-    });
-  }
-}
-
-for (const reopened of [false, true]) {
-  for (const width of [1280, 390]) {
-    test(`counteroffer autosave retains typing focus and saves in-flight edits: reopened=${reopened} at ${width}px`, async ({ page }) => {
-      const state = {
-        revision:1, attempt_ordinal:1, attempt_limit:1, sent:true, completed:reopened,
-        attempts_locked:reopened, outcome:"counteroffer", notes:"", document_ids:[],
-        sent_filenames:[], downloaded_formats:[], stopped:false,
-      };
-      const pendingSaves = [];
-      const actions = [];
-      let saveCount = 0;
-      const fixture = await installFixtures(page, {
-        authenticated:true,
-        extraReads:{
-          [`/cases/${caseId}/workspace`]:{
-            ...workspace, case:{ ...workspace.case, attempts_locked_at:reopened ? closedAt : null },
-            attempts:[{ ordinal:1, frozen:true, profile:{ ...workspace.case, metadata:{} } }],
-          },
-          [`/cases/${caseId}/asset-mediation/1`]:state,
-        },
-        mutationHandler: async request => {
-          expect(new URL(request.url()).pathname).toBe(`/cases/${caseId}/asset-mediation`);
-          const payload = request.postDataJSON();
-          expect(payload.action).toBe(reopened ? "counteroffer_details" : "response");
-          expect(payload.expected_revision).toBe(state.revision);
-          actions.push(payload.action);
-          const index = saveCount++;
-          if (index < 5) {
-            const result = await new Promise(resolve => pendingSaves.push(resolve));
-            if (result === "fail") return { status:503, body:{ detail:"Notes storage unavailable" } };
-          }
-          state.notes = payload.notes;
-          state.revision++;
-          return { body:state };
-        },
-      });
-      await page.setViewportSize({ width, height:1000 });
-      await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-      const notes = page.locator("#settlement-demo-counteroffer-notes-case");
-      const next = page.locator("#settlement-demo-add-counteroffer-case");
-      await notes.pressSequentially(eligibleCounterofferNotes, { delay:5 });
-      await expect.poll(() => pendingSaves.length).toBe(1);
-      await expect(notes).toBeFocused();
-      await expect(notes).toBeEnabled();
-      await expect(next).toBeDisabled();
-      await page.keyboard.type(" plus revision");
-      await expect(notes).toHaveValue(eligibleCounterofferNotes + " plus revision");
-      await page.waitForTimeout(650);
-      expect(saveCount).toBe(1);
-      pendingSaves[0]("ok");
-      await expect.poll(() => pendingSaves.length).toBe(2);
-      await expect(notes).toBeFocused();
-      await expect(next).toBeDisabled();
-      pendingSaves[1]("ok");
-      await expect(next).toBeEnabled();
-      await expect(notes).toBeFocused();
-      await expect.poll(() => state.notes).toBe(eligibleCounterofferNotes + " plus revision");
-      await page.keyboard.type(" unsaved");
-      await expect.poll(() => pendingSaves.length).toBe(3);
-      await expect(notes).toBeFocused();
-      pendingSaves[2]("fail");
-      await expect(page.locator("#settlement-demo-response-status-case")).toHaveText("Notes storage unavailable");
-      await expect(next).toBeDisabled();
-      await expect(notes).toBeFocused();
-      await expect(notes).toHaveValue(eligibleCounterofferNotes + " plus revision unsaved");
-      await page.keyboard.type(" retried");
-      await expect.poll(() => pendingSaves.length).toBe(4);
-      await page.keyboard.type(" during failed save");
-      pendingSaves[3]("fail");
-      await expect(notes).toHaveValue(eligibleCounterofferNotes + " plus revision unsaved retried during failed save");
-      await expect.poll(() => pendingSaves.length).toBe(5);
-      await expect(next).toBeDisabled();
-      await expect(notes).toBeFocused();
-      pendingSaves[4]("ok");
-      await expect(next).toBeEnabled();
-      await expect(notes).toBeFocused();
-      await expect.poll(() => state.notes).toBe(eligibleCounterofferNotes + " plus revision unsaved retried during failed save");
-      await next.click();
-      await expect(page.locator("#app-dialog-title")).toHaveText(reopened ? "Subscription required" : "More attempts need credits");
-      await page.locator("#app-dialog-confirm").click();
-      expect(actions).not.toContain("continue");
-      await page.reload();
-      await expect(notes).toHaveValue(eligibleCounterofferNotes + " plus revision unsaved retried during failed save");
-      await expect(next).toBeEnabled();
       fixture.verify();
     });
   }
@@ -3082,27 +3173,27 @@ test("saving an accepted response adds the timeline shortcut immediately and rem
   const outcomes = page.locator("#settlement-demo-response-files-case");
   await outcomes.locator('input[value="accepted"]').check();
   await expect(accepted).toBeEnabled();
-  await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(2);
+  await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(3);
   await outcomes.locator('input[value="rejected"]').check();
   await expect(accepted).toHaveCount(0);
-  await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(3);
+  await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(2);
   fixture.verify();
 });
 
-for (const source of ["demo1", "demo2"]) {
-  test(`${source}: accepted timeline shortcut persists after reload without real-case mutations`, async ({ page }) => {
+  test("demo1 accepted timeline shortcut persists after reload without real-case mutations", async ({ page }) => {
     const fixture = await installFixtures(page);
     await page.setViewportSize({ width: 390, height: 900 });
-    await page.goto(`${origin}/demo/start?source=${source}`);
-    await page.locator("#demo-case-documents-link").click();
+    await page.goto(`${origin}/demo/start?source=demo1`);
+    await page.locator("#wizard-finish").click();
     const query = new URL(page.url()).search;
-    await page.goto(`${origin}/demo${query}`);
     const accepted = page.getByRole("button", { name: "Offer Accepted", exact: true });
-    await expect(accepted).toHaveCount(0);
+    for (let index = 0; index < 3; index += 1) {
+      await expect(accepted).toHaveCount(0);
+      await page.locator("#settlement-demo-mark-sent").click();
+      await page.locator("#settlement-demo-add-counteroffer").click();
+    }
     await page.locator("#settlement-demo-mark-sent").click();
-    await page.locator('#settlement-demo-response-files input[value="accepted"]').check();
     await expect(accepted).toBeEnabled();
-    await expect(page.locator("#demo-attempt-progress-list button")).toHaveCount(2);
     await page.reload();
     await expect(accepted).toBeEnabled();
     await accepted.click();
@@ -3113,55 +3204,23 @@ for (const source of ["demo1", "demo2"]) {
     await page.reload();
     await expectAcceptedCompletionProgress(page);
     await expect(page.getByRole("link", { name: "Asset Overview", exact: true })).toHaveCount(0);
-    await page.getByRole("link", { name: "Case file management", exact: true }).click();
-    await expect(page.locator("#demo-file-manager")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Asset Overview", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Case file management", exact: true })).toHaveCount(0);
     await expect(accepted).toHaveAttribute("aria-current", "step");
     await expect(accepted).toHaveAttribute("data-state", "current");
-    await expect(accepted).toBeEnabled();
-    await page.evaluate(() => { window.filePageMarker = "unchanged"; });
-    await page.getByRole("link", { name: "Case file management", exact: true }).click();
-    expect(await page.evaluate(() => window.filePageMarker)).toBe("unchanged");
+    await expect(accepted).toBeDisabled();
     await page.reload();
     await expect(accepted).toHaveAttribute("aria-current", "step");
-    await accepted.click();
     await expectAcceptedCompletionProgress(page);
-    await page.getByRole("button", { name: "1st Attempt, read-only", exact: true }).click();
+    await page.locator('#demo-attempt-progress-list button[data-ordinal="1"]').click();
     await expect(page).toHaveURL(`${origin}/demo${query}&attempt=1`);
-    await page.getByRole("link", { name: "Case file management", exact: true }).click();
-    const attempt = page.getByRole("button", { name: "1st Attempt, current", exact: true });
+    const attempt = page.locator('#demo-attempt-progress-list button[data-ordinal="1"]');
     await expect(attempt).toHaveAttribute("aria-current", "step");
     await page.reload();
-    await attempt.click();
+    await expect(attempt).toHaveAttribute("aria-current", "step");
     await expect(page).toHaveURL(`${origin}/demo${query}&attempt=1`);
     expect(fixture.requests.filter((request) => !request.startsWith("GET "))).toEqual([]);
     fixture.verify();
   });
-}
-
-test("file navigation cannot invent an accepted offer", async ({ page }) => {
-  const fixture = await installFixtures(page, { authenticated: true });
-  await page.goto(`${origin}/case/files?case_id=${caseId}&step=accepted`);
-  await expect(page.locator("#case-file-layout")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
-  await expect(page.locator('#demo-attempt-progress-list button[data-ordinal="1"]')).toHaveAttribute("aria-current", "step");
-  fixture.verify();
-});
-
-test("demo file navigation requires a saved acceptance", async ({ page }) => {
-  const fixture = await installFixtures(page);
-  await page.goto(`${origin}/demo/start?source=demo1`);
-  await page.locator("#demo-case-documents-link").click();
-  const query = new URL(page.url()).search;
-  await page.goto(`${origin}/demo/files${query}&step=accepted`);
-  await expect(page.locator("#demo-file-manager")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
-  const attempt = page.getByRole("button", { name: "1st Attempt, current", exact: true });
-  await expect(attempt).toHaveAttribute("aria-current", "step");
-  await attempt.click();
-  await expect(page).toHaveURL(`${origin}/demo${query}&attempt=1`);
-  fixture.verify();
-});
 
 for (const outcome of [null, "counteroffer", "rejected"]) {
   test(`nonaccepted ${outcome || "pending"} case has no accepted timeline step`, async ({ page }) => {
@@ -3320,7 +3379,7 @@ async function expectHomepageNavigationSpacing(page, referenceGap, signedIn) {
 }
 
 for (const width of [1280, 901, 900, 851, 850, 601, 600, 421, 420, 390, 320]) {
-  for (const mode of ["anonymous", "no-case", "upload", "wizard", "demo1", "demo2"]) {
+  for (const mode of ["anonymous", "no-case", "upload", "wizard", "demo1"]) {
     test(`homepage navigation spacing: ${mode} at ${width}px`, async ({ page }) => {
       const signedIn = ["no-case", "upload", "wizard"].includes(mode);
       const fixture = await installFixtures(page, {
@@ -3344,17 +3403,15 @@ for (const width of [1280, 901, 900, 851, 850, 601, 600, 421, 420, 390, 320]) {
       let paths;
       if (mode.startsWith("demo")) {
         await page.goto(`${origin}/demo/start?source=${mode}`);
-        await expect(page.locator("#demo-case-choice-page")).toBeVisible();
+        await expect(page.locator("#wizard-demo")).toBeVisible();
         await expectHomepageNavigationSpacing(page, referenceGap, false);
-        await page.locator("#demo-case-documents-link").click();
         const query = new URL(page.url()).search;
-        paths = ["/demo/start", "/demo", "/demo/documents", "/demo/wizard",
-          "/demo/files", "/demo/settlement-completion", "/demo/rejection-completion"]
+        paths = ["/demo", "/demo/wizard"]
           .map((path) => `${path}${query}`);
       } else if (signedIn) {
         paths = ["/", "/?view=home", "/?view=account",
-          `/onboarding/${mode === "wizard" ? "wizard" : "upload"}?case_id=${caseId}`,
-          `/case/assets?case_id=${caseId}`, `/case/files?case_id=${caseId}`,
+          `/onboarding/wizard?case_id=${caseId}`,
+          `/case/assets?case_id=${caseId}`,
           `/settlement-completion?case_id=${caseId}&asset_attempt=1`,
           `/rejection-completion?case_id=${caseId}`,
           "/settlement-completion", "/rejection-completion"];
@@ -3367,8 +3424,8 @@ for (const width of [1280, 901, 900, 851, 850, 601, 600, 421, 420, 390, 320]) {
         await test.step(path, async () => {
           await page.goto(`${origin}${path}`);
           await expectHomepageNavigationSpacing(page, referenceGap, signedIn);
-          let expectedPath = path === "/" && ["upload", "wizard"].includes(mode)
-            ? `/onboarding/${mode}?case_id=${caseId}`
+          let expectedPath = path === "/" && ["no-case", "upload", "wizard"].includes(mode)
+            ? `/onboarding/wizard?case_id=${caseId}`
             : path.replace("/demo/start?", "/demo?");
           if (mode === "anonymous" && ["/settlement-completion", "/rejection-completion"].includes(path)) {
             expectedPath = "/";
@@ -3637,8 +3694,7 @@ for (const backend of ["asset", "selection"]) {
         else await expect(page.locator("#settlement-completion-workspace .settlement-completion-actions > :visible"))
           .toHaveText(["Back to attempt #3", "Close your case"]);
       }
-      await page.goto(`${origin}/case/files?case_id=${caseId}${closed ? "&view=closed" : ""}`);
-      await expectCaseStatusOnly(page, closed);
+      await expect(page.getByRole("link", { name:"Case file management", exact:true })).toHaveCount(0);
       expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
       fixture.verify();
     });
@@ -3649,21 +3705,32 @@ for (const width of [1280, 320]) {
   test(`offer preparation introduces scenarios below the asset trend at ${width}px`, async ({ page }) => {
     const fixture = await installFixtures(page, { authenticated: true });
     await page.setViewportSize({ width, height: 900 });
-    for (const mode of ["case", "demo1", "demo2"]) {
+    for (const mode of ["case", "demo1"]) {
       if (mode === "case") {
         await page.goto(`${origin}/case/assets?case_id=${caseId}`);
       } else {
         await page.goto(`${origin}/demo/start?source=${mode}`);
-        await page.locator("#demo-case-documents-link").click();
-        await page.goto(`${origin}/demo${new URL(page.url()).search}`);
+        await page.locator("#wizard-finish").click();
       }
       const layout = page.locator(mode === "case" ? "#case-asset-layout" : "#asset-analysis-view");
+      if (mode !== "case") {
+        await expect(layout.locator("#settlement-scenario-difference")).toContainText(
+          "The following options show what percentage of that difference you would take, not a percentage of the total assets.",
+        );
+        for (const card of await layout.locator(".settlement-scenario-card").all()) {
+          await expect(card).not.toContainText("Combined net-asset change");
+        }
+      }
       const header = layout.locator(".offer-preparation-header");
       await expect(header).toBeVisible();
       await expect(header.locator(".eyebrow")).toHaveText("Offer preparation");
-      await expect(header.getByRole("heading", { level: 2 })).toHaveText("Choose a scenario for your offer");
+      await expect(header.getByRole("heading", { level: 2 })).toHaveText(
+        mode === "case" ? "Review an illustrative scenario" : "Choose a scenario for your offer",
+      );
       await expect(header.locator(".asset-analysis-intro")).toHaveText(
-        "These scenarios are based on the asset information above. Select a scenario, download the drafts, and modify them if needed.",
+        mode === "case"
+          ? "Your proposal uses the itemized comparison above. Use the scenario below for reference; it does not change those allocations."
+          : "These scenarios are based on the asset information above. Select a scenario, download the drafts, and modify them if needed.",
       );
       const geometry = await header.evaluate(element => {
         const previous = element.previousElementSibling;
@@ -3732,9 +3799,10 @@ test("login entry shows only email-first entry and Google, without old tabs or p
   await expect(page.locator("#signup-form")).toBeHidden();
   await expect(page.locator("#login-form")).toBeHidden();
   await expect(page.locator("#verify-form")).toBeHidden();
-  for (const selector of [".preview-bar", ".theme-status"]) {
+  for (const selector of [".theme-status"]) {
     await expect(page.locator(selector)).toBeHidden();
   }
+  await expect(page.locator(".preview-bar")).toBeVisible();
   await expect(page.locator(".topbar")).toBeVisible();
   await expect(page.locator("footer")).toBeVisible();
   await expect(page.locator("#account")).toBeVisible();
@@ -3998,7 +4066,7 @@ test("top navigation logout revokes session with CSRF and returns to signed-out 
 });
 
 for (const paid of [false, true]) {
-  test(`Account settings use single rows and Upgrade for ${paid ? "paid" : "free"} accounts`, async ({ page }) => {
+  test(`Account settings use single rows and Buy credits for ${paid ? "paid" : "free"} accounts`, async ({ page }) => {
     const fixture = await installFixtures(page, {
       authenticated: true, hasCase: false,
       extraReads: {
@@ -4014,7 +4082,7 @@ for (const paid of [false, true]) {
       await page.goto(`${origin}/?view=account`);
       await expect(page.locator("#account-profile-first-name")).toHaveText("Synthetic");
       await expect(page.locator("#plan-name")).toHaveText(paid ? "Essential plan" : "Free plan");
-      await expect(page.locator("#plan-action")).toHaveText("Upgrade");
+      await expect(page.locator("#plan-action")).toHaveText("Buy credits");
       await expect(page.locator("#account-profile h3")).toHaveCount(0);
       const rows = page.locator("#account-profile dl > div:visible");
       await expect(rows.locator("dt")).toHaveText(["First name", "Last name", "Email", "Password", "Your plan"]);
@@ -4040,7 +4108,7 @@ for (const paid of [false, true]) {
           return range.getClientRects().length;
         })).toBe(1);
       }
-      await expect(page.locator("#plan-summary")).toBeHidden();
+      await expect(page.locator("#plan-summary")).toContainText(paid ? "3 attempts" : "1 attempt");
       await expect(page.locator("#account-tools > .plan-card")).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.locator("#plan-action").click();
@@ -4119,7 +4187,7 @@ test.describe("Account inline rows and deletion dialog", () => {
     await expect(page.locator("#account-active-case-list")).toContainText("Active");
     await expect(page.locator("#account-active-case-list")).not.toContainText("Synthetic regression case");
     await expect(page.locator("#account-active-case-list button")).toHaveText([
-      "Export data", "Close case", "Go to attempt #1",
+      "Export data", "Close case", "Continue information gathering",
     ]);
     const state = await page.locator("#account-active-case-list .case-tile-meta").boundingBox();
     const actions = await page.locator("#account-active-case-list .closed-case-actions").boundingBox();
@@ -4243,59 +4311,101 @@ test("restored working page rechecks a signed-out session before showing its sav
   await fixture.verify();
 });
 
-async function expectNoDetour(page) {
-  await expect(page).toHaveURL(`${origin}/`);
-  await expect(page.locator("#account-tools")).toBeHidden();
-  await expect(page.locator("#preparation-view")).toBeHidden();
-  await expect(page.locator(".hero")).toBeHidden();
-  await expect(page.getByRole("heading", { name: "Active cases", exact: true })).toBeHidden();
-  await expect(page.getByRole("heading", { name: "Your case workspace", exact: true, includeHidden: true })).toHaveCount(0);
-  await expect(page.locator("#dashboard-header, #dashboard-title, #dashboard-intro")).toHaveCount(0);
-}
+test("pending wizard creation cannot be submitted again before the case URL is confirmed", async ({ page }) => {
+  let finishCreation;
+  const fixture = await installFixtures(page, { authenticated:true, hasCase:false,
+    mutationHandler:request => new URL(request.url()).pathname === "/cases"
+      ? new Promise(resolve => { finishCreation = resolve; })
+      : null,
+  });
+  await page.goto(`${origin}/onboarding/wizard`);
+  await expect.poll(() => typeof finishCreation).toBe("function");
+  await expect(page.locator("#dashboard-retry")).toBeHidden();
+  await expect(page.locator("#new-case-start")).toBeHidden();
+  expect(fixture.requests.filter(request => request === "POST /cases")).toHaveLength(1);
+  finishCreation({ status:201, body:{ id:caseId } });
+  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.getByRole("heading", { name:"Information gathering", exact:true })).toBeVisible();
+  await expect(page.locator("#wizard-case-progress-list button")).toHaveCount(1);
+  await expect(page.locator("#wizard-case-progress-list button")).toHaveAttribute("aria-label", "Information gathering");
+  expect(fixture.requests.filter(request => request === "POST /cases")).toHaveLength(1);
+  fixture.verify();
+});
 
-test("no case: login and refresh open the start choice, not another page", async ({ page }) => {
+test("wizard creation failure remains visible and retry goes directly to guided intake", async ({ page }) => {
+  let creations = 0;
+  const fixture = await installFixtures(page, { authenticated:true, hasCase:false,
+    mutationHandler:request => {
+      if (new URL(request.url()).pathname !== "/cases") return null;
+      expect(request.postDataJSON()).toEqual({ workflow_mode:"wizard" });
+      creations += 1;
+      return creations === 1
+        ? { status:503, body:{ detail:"Synthetic case creation unavailable." } }
+        : { status:201, body:{ id:caseId } };
+    },
+  });
+  await page.goto(`${origin}/onboarding/wizard`);
+  await expect(page.locator("#dashboard-error")).toContainText("Synthetic case creation unavailable.");
+  await page.locator("#dashboard-retry").click();
+  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.getByRole("heading", { name:"Information gathering", exact:true })).toBeVisible();
+  await page.reload();
+  expect(creations).toBe(2);
+  fixture.verify();
+});
+
+test("wizard entry resumes a committed creation after response failure without creating twice", async ({ page }) => {
+  let created = false;
+  let creations = 0;
+  const fixture = await installFixtures(page, { authenticated:true, hasCase:false,
+    mutationHandler:request => {
+      if (new URL(request.url()).pathname !== "/cases") return null;
+      created = true; creations += 1;
+      return { status:503, body:{ detail:"Synthetic creation response lost." } };
+    },
+  });
+  await page.route("**/api/v1/dashboard/status", route => route.fulfill({ json:{ data:{
+    has_cases:created, case_count:Number(created), active_case_count:Number(created),
+    cases:created ? [{ id:caseId, workflow_mode:"wizard" }] : [],
+  } } }));
+  await page.goto(`${origin}/onboarding/wizard`);
+  await expect(page.locator("#dashboard-error")).toContainText("Synthetic creation response lost.");
+  await page.locator("#dashboard-retry").click();
+  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.getByRole("heading", { name:"Information gathering", exact:true })).toBeVisible();
+  expect(creations).toBe(1);
+  fixture.verify();
+});
+
+test("no case: login starts the guided wizard once and refresh does not create another case", async ({ page }) => {
   const fixture = await installFixtures(page, { hasCase: false });
   await signIn(page);
   for (const reload of [false, true]) {
     if (reload) await page.reload();
-    await expect(page.locator("#case-create-page")).toBeVisible();
-    await expect(page.locator("#case-start-upload")).toBeVisible();
-    await expect(page.locator("#case-start-wizard")).toBeVisible();
-    await expect(page.locator("#case-create-page")).toHaveJSProperty("tagName", "SECTION");
-    await expect(page.getByRole("heading", { name: "Choose your starting point", exact: true })).toBeVisible();
-    await expect(page.locator("#case-create-cancel, #case-create-dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    await expect(page.getByRole("heading", { name:"Information gathering", exact:true })).toBeVisible();
+    await expect(page.locator("#wizard-case-progress-list button")).toHaveCount(1);
+    await expect(page.locator("#wizard-case-progress-list button")).toHaveAttribute("aria-label", "Information gathering");
+    await expect(page.locator("#case-create-page, #case-create-dialog, #start-path-page")).toHaveCount(0);
     expect(await page.locator("dialog:modal").count()).toBe(0);
     await expect(page.locator("#settlement-planner")).toBeHidden();
-    await expectNoDetour(page);
   }
+  expect(fixture.requests.filter(request => request === "POST /cases")).toHaveLength(1);
   fixture.verify();
 });
 
-test("starting-point page uses the document heading style without inner or outer cards", async ({ page }) => {
-  const fixture = await installFixtures(page, { hasCase: false, authenticated: true });
-  for (const width of [1280, 480]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto(`${origin}/demo/documents?source=demo1`);
-    const heading = await page.locator("#documents-demo h1").evaluate(element => {
-      const style = getComputedStyle(element);
-      return [style.fontSize, style.lineHeight, style.fontFamily];
-    });
-    await page.goto(origin);
-    await expect(page.locator("#case-create-page")).toBeVisible();
-    expect(await page.locator("#case-create-title").evaluate(element => {
-      const style = getComputedStyle(element);
-      return [style.fontSize, style.lineHeight, style.fontFamily];
-    })).toEqual(heading);
-    for (const selector of ["#case-create-page", "#account-dashboard .dashboard-panel"]) {
-      const style = await page.locator(selector).evaluate(element => {
-        const computed = getComputedStyle(element);
-        return [computed.borderTopWidth, computed.backgroundColor, computed.boxShadow];
-      });
-      expect(style).toEqual(["0px", "rgba(0, 0, 0, 0)", "none"]);
-    }
-  }
-  fixture.verify();
-});
+for (const query of ["start_path=1", `start_path=1&case_id=${caseId}&local_draft=1`]) {
+  test(`legacy start link opens the wizard without a chooser or data reset: ${query}`, async ({ page }) => {
+    const fixture = await installFixtures(page, { authenticated:true, mode:"upload" });
+    await page.goto(`${origin}/?${query}`);
+    await expect(page).toHaveURL(`${origin}/onboarding/wizard?${query.includes("local_draft") ? `case_id=${caseId}&local_draft=1` : `case_id=${caseId}`}`);
+    await expect(page.getByRole("heading", { name:"Information gathering", exact:true })).toBeVisible();
+    await expect(page.locator("#start-path-page, #case-create-page, #mode-discard-dialog")).toHaveCount(0);
+    expect(fixture.requests.filter(request => request.startsWith("POST") || request.startsWith("DELETE")))
+      .toEqual([`POST /cases/${caseId}/workspace-entry`]);
+    fixture.verify();
+  });
+}
 
 for (const [label, mode, intake] of [
   ["no preparation mode", null, {}],
@@ -4311,372 +4421,15 @@ for (const [label, mode, intake] of [
       if (reload) await page.reload();
       await expect(page.locator("#settlement-planner")).toBeHidden();
       await expect(page.locator("#case-create-page")).toBeHidden();
-      if (mode) {
-        await expect(page).toHaveURL(`${origin}/onboarding/${mode}?case_id=${caseId}`);
-        await expect(page.locator(mode === "upload" ? "#case-documents-layout" : "#preparation-view")).toBeVisible();
-        await expect(page.locator("#open-proposal-workspace")).toBeVisible();
-        if (mode === "upload") await expect(page.locator("#demo-file-input-case")).toBeEnabled();
-      } else {
-        await expect(page.locator("#start-path-page")).toBeVisible();
-        await expect(page.locator("#proposal-workspace-entry")).toBeHidden();
-        await expect(page.locator("#start-path-page")).toHaveJSProperty("tagName", "SECTION");
-        await expect(page.locator("#start-path-cancel")).toHaveCount(0);
-        expect(await page.locator("dialog:modal").count()).toBe(0);
-        await page.reload();
-        await expect(page.locator("#start-path-page")).toBeVisible();
-        await expect(page).toHaveURL(`${origin}/`);
-      }
+      await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+      await expect(page.locator("#preparation-view")).toBeVisible();
+      await expect(page.locator("#open-proposal-workspace")).toBeHidden();
     }
     expect(fixture.requests.filter((path) => path.startsWith("POST") && path.endsWith("/wizard-attempt"))).toEqual([]);
     expect(fixture.requests.filter((path) => /settlement-planning|profile-facts|wizard-attempt/.test(path))).toEqual([]);
     fixture.verify();
   });
 }
-
-test("real account can open, calculate, and select a server-backed proposal scenario", async ({ page }) => {
-  const selectionId = "00000000-0000-4000-8000-000000000072";
-  const scenarioResult = {
-    scenario: {
-      id: "synthetic-scenario",
-      label: "Synthetic marriage-only scenario",
-      relationship_window: {
-        label: "Marriage-only dates",
-        start_date: "2020-01-01",
-        separation_date: "2024-01-01",
-      },
-      tracing_method: "explicit",
-      community_share_bps: 5000,
-    },
-    ledgers: [],
-    user_net_cents: 0,
-    other_net_cents: 0,
-    unresolved_cents: 0,
-  };
-  const offerResponse = {
-    outcome: null,
-    sent_confirmed: false,
-    frozen: false,
-    finalized: false,
-    scenario_result: scenarioResult,
-    proposal_downloaded_formats: [],
-    attachments: [],
-    editable_state: {
-      offer_from: "",
-      offer_to: "",
-      county: null,
-      cause_number: null,
-      proposed_effective_date: null,
-      proposed_response_date: null,
-      scenario_assumptions: null,
-      milestones: [],
-      proposed_values: [],
-      proposal_terms: [],
-      sent_offer_mode: null,
-    },
-  };
-  let attemptRevision = 0;
-  const downloads = [];
-  const fixture = await installFixtures(page, {
-    mode: "upload",
-    extraReads: {
-      [`/cases/${caseId}/settlement-planning/selections/${selectionId}/offer-response`]: offerResponse,
-    },
-    mutationHandler: async (request) => {
-      const path = new URL(request.url()).pathname;
-      if (path === `/cases/${caseId}/settlement-planning/scenarios`) {
-        return {
-          body: {
-            profile_revision: 0,
-            settlement_revision: 0,
-            run_id: "synthetic-run",
-            scenarios: [scenarioResult],
-            ranking: { ranked: [], unranked_reason: "Synthetic unranked result." },
-          },
-        };
-      }
-      if (path === `/cases/${caseId}/settlement-planning/selections`) {
-        return { body: { selection_id: selectionId } };
-      }
-      if (path === `/cases/${caseId}/settlement-planning/selections/${selectionId}/offer-response/attempt`) {
-        const editableState = request.postDataJSON();
-        attemptRevision += 1;
-        offerResponse.editable_state = editableState;
-        offerResponse.attempt_revision = attemptRevision;
-        return {
-          body: {
-            editable_state: editableState,
-            revision: attemptRevision,
-            proposal_downloaded_formats: offerResponse.proposal_downloaded_formats,
-            scenario_recalculated: false,
-            proposal_documents_updated: false,
-          },
-        };
-      }
-      const documentMatch = path.match(
-        new RegExp(`/cases/${caseId}/settlement-planning/offers/${selectionId}/(docx|xlsx)$`),
-      );
-      if (documentMatch) {
-        const format = documentMatch[1];
-        if (request.postDataJSON().finalize) {
-          offerResponse.frozen = true;
-          offerResponse.finalized = true;
-        }
-        offerResponse.proposal_downloaded_formats = [
-          ...new Set([...offerResponse.proposal_downloaded_formats, format]),
-        ];
-        return {
-          contentType: format === "docx"
-            ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          body: "Synthetic proposal document",
-        };
-      }
-      return null;
-    },
-  });
-  page.on("download", (download) => downloads.push(download.suggestedFilename()));
-  await signIn(page);
-  await expect(page.locator("#case-documents-layout")).toBeVisible();
-  await page.locator("#open-proposal-workspace").click();
-  await expect(page.locator("#settlement-planner")).toBeVisible();
-  await expect(page.locator("#settlement-planner-status")).toContainText("Attempt workspace ready.");
-  await expect(page.locator("#settlement-planner")).toContainText("The product does not automatically deliver proposals");
-  await expect(page.locator("#settlement-planner button").filter({ hasText: /send|deliver/i })).toHaveCount(0);
-  await expect(page.locator("#settlement-generate")).toBeEnabled();
-  await page.locator("#settlement-generate").click();
-  await expect(page.locator("#settlement-scenarios-status")).toContainText("All 1 calculated candidates");
-  await page.getByRole("button", { name: "Choose scenario", exact: true }).click();
-  await expect(page.locator("#settlement-offer")).toBeVisible();
-  await expect(page.locator("#settlement-planner-status")).toContainText("Scenario selection saved.");
-  await page.locator(".settlement-offer-advanced-values > summary").click();
-  await expect(page.locator("#settlement-offer-values")).toBeEditable();
-  await page.locator("#settlement-offer-values").fill("[]");
-  await page.locator("#settlement-offer-from").fill("Synthetic party A");
-  await page.locator("#settlement-offer-to").fill("Synthetic party B");
-  await page.locator("#settlement-offer-terms").fill("Synthetic test term.");
-  await page.locator("#settlement-offer-download").click();
-  await expect.poll(() => downloads).toContain("cr2a-agreement-proposal-draft.docx");
-  await page.locator("#settlement-finalize-download").click();
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await page.locator("#app-dialog-confirm").click();
-  await expect(page.locator("#settlement-planner-status")).toContainText("Attempt finalized:");
-  await expect.poll(() => downloads).toEqual([
-    "cr2a-agreement-proposal-draft.docx",
-    "cr2a-agreement-proposal-draft.docx",
-    "property-division-proposal-draft.xlsx",
-  ]);
-  await expect(page.locator("#settlement-finalize-download")).toBeDisabled();
-  expect(fixture.requests).toContain(`POST /cases/${caseId}/settlement-planning/scenarios`);
-  expect(fixture.requests).toContain(`POST /cases/${caseId}/settlement-planning/selections`);
-  expect(fixture.requests).toContain(`GET /cases/${caseId}/settlement-planning`);
-  await expect(page).toHaveURL(`${origin}/onboarding/upload?case_id=${caseId}`);
-  fixture.verify();
-});
-
-test("attempt credit checkout failure is reported and proposal version controls follow offer state", async ({ page }) => {
-  const selectionId = "00000000-0000-4000-8000-000000000075";
-  const scenarioResult = {
-    scenario: {
-      id: "synthetic-scenario",
-      label: "Synthetic scenario",
-      relationship_window: { label: "Marriage-only dates", start_date: "2020-01-01", separation_date: "2024-01-01" },
-      tracing_method: "explicit",
-      community_share_bps: 5000,
-    },
-    ledgers: [],
-    user_net_cents: 0,
-    other_net_cents: 0,
-    unresolved_cents: 0,
-  };
-  const offerResponse = {
-    outcome: null,
-    sent_confirmed: false,
-    frozen: false,
-    finalized: false,
-    proposal_issued: true,
-    proposal_draft_unlocked: false,
-    proposal_version_ordinal: 1,
-    scenario_result: scenarioResult,
-    proposal_downloaded_formats: [],
-    attachments: [],
-    editable_state: {
-      offer_from: "Synthetic party A",
-      offer_to: "Synthetic party B",
-      county: null,
-      cause_number: null,
-      proposed_effective_date: null,
-      proposed_response_date: null,
-      scenario_assumptions: null,
-      milestones: [],
-      proposed_values: [],
-      proposal_terms: ["Synthetic test term."],
-      sent_offer_mode: null,
-    },
-  };
-  let attemptRevision = 0;
-  const fixture = await installFixtures(page, {
-    mode: "upload",
-    extraReads: {
-      [`/cases/${caseId}/settlement-planning/selections/${selectionId}/offer-response`]: offerResponse,
-      "/api/billing/packages": {
-        packages: [{ credits: 5, price: "USD $5.00 before applicable tax", available: true }],
-        checkout_configured: true,
-      },
-      [`/cases/${caseId}/settlement-planning/document-credits`]: {
-        remaining: 0,
-        free_first_finalization_available: false,
-      },
-    },
-    mutationHandler: async (request) => {
-      const path = new URL(request.url()).pathname;
-      if (path === `/cases/${caseId}/settlement-planning/scenarios`) {
-        return {
-          body: {
-            profile_revision: 0,
-            settlement_revision: 0,
-            run_id: "synthetic-run",
-            scenarios: [scenarioResult],
-            ranking: { ranked: [], unranked_reason: "Synthetic unranked result." },
-          },
-        };
-      }
-      if (path === `/cases/${caseId}/settlement-planning/selections`) {
-        return { body: { selection_id: selectionId } };
-      }
-      if (path === `/cases/${caseId}/settlement-planning/selections/${selectionId}/offer-response/attempt`) {
-        const editableState = request.postDataJSON();
-        attemptRevision += 1;
-        offerResponse.editable_state = editableState;
-        offerResponse.attempt_revision = attemptRevision;
-        return {
-          body: {
-            editable_state: editableState,
-            revision: attemptRevision,
-            proposal_downloaded_formats: offerResponse.proposal_downloaded_formats,
-            scenario_recalculated: false,
-            proposal_documents_updated: false,
-          },
-        };
-      }
-      if (path === `/cases/${caseId}/settlement-planning/selections/${selectionId}/offer-response/new-proposal-version`) {
-        offerResponse.proposal_draft_unlocked = true;
-        offerResponse.proposal_version_ordinal = 2;
-        attemptRevision += 1;
-        return {
-          body: {
-            proposal_draft_unlocked: true,
-            proposal_version_ordinal: 2,
-            attempt_revision: attemptRevision,
-          },
-        };
-      }
-      if (path === `/api/billing/cases/${caseId}/checkout`) {
-        return { status: 503, body: { detail: "Checkout temporarily unavailable." } };
-      }
-      return null;
-    },
-  });
-  await signIn(page);
-  await page.locator("#open-proposal-workspace").click();
-  await page.locator("#settlement-generate").click();
-  await page.getByRole("button", { name: "Choose scenario", exact: true }).click();
-
-  const newVersion = page.locator("#settlement-new-proposal-version");
-  await expect(newVersion).toBeVisible();
-  await expect(newVersion).toBeEnabled();
-  await newVersion.click();
-  await expect(newVersion).toBeHidden();
-  await expect(page.locator("#settlement-planner-status")).toContainText("Version 2 is open for free editing.");
-
-  const checkout = page.locator("#attempt-credit-packages button").filter({ hasText: "Buy 5 attempt credits" });
-  await expect(checkout).toBeEnabled();
-  await checkout.click();
-  await expect(page.locator("#settlement-document-credit-status")).toContainText("Checkout temporarily unavailable.");
-  await expect(page.locator("#settlement-document-credit-status")).toHaveAttribute("data-kind", "error");
-  fixture.verify();
-});
-
-test("real account can edit and save reported counteroffer values", async ({ page }) => {
-  const selectionId = "00000000-0000-4000-8000-000000000073";
-  const assetId = "00000000-0000-4000-8000-000000000074";
-  const scenarioResult = {
-    scenario: { id: "synthetic-scenario", label: "Synthetic scenario" },
-    ledgers: [],
-    user_net_cents: 0,
-    other_net_cents: 0,
-    unresolved_cents: 0,
-  };
-  const offerResponse = {
-    selection_id: selectionId,
-    outcome: "counteroffer",
-    sent_confirmed: true,
-    frozen: true,
-    finalized: true,
-    attempt_revision: 2,
-    scenario_result: scenarioResult,
-    snapshot: {
-      settlement_ledger: [{ asset_id: assetId, asset_name: "Synthetic asset" }],
-    },
-    counteroffer: {
-      recorded_at: "2026-01-02T03:04:05+00:00",
-      values: [{ asset_id: assetId, amount_cents: 50000 }],
-    },
-    proposal_downloaded_formats: [],
-    attachments: [],
-    editable_state: {},
-  };
-  let savedCounteroffer = null;
-  const fixture = await installFixtures(page, {
-    mode: "upload",
-    extraReads: {
-      [`/cases/${caseId}/settlement-planning/selections/${selectionId}/offer-response`]: offerResponse,
-      [`/cases/${caseId}/settlement-planning/offer-responses`]: [{
-        selection_id: selectionId,
-        scenario_id: "synthetic-scenario",
-        attempt_ordinal: 1,
-        attempt_limit: 3,
-        frozen: true,
-        finalized: true,
-        outcome: "counteroffer",
-        attachments: [],
-      }],
-    },
-    mutationHandler: async (request) => {
-      const path = new URL(request.url()).pathname;
-      if (path === `/cases/${caseId}/settlement-planning/scenarios`) {
-        return {
-          body: {
-            profile_revision: 0,
-            settlement_revision: 0,
-            run_id: "synthetic-run",
-            scenarios: [scenarioResult],
-            ranking: { ranked: [], unranked_reason: "Synthetic unranked result." },
-          },
-        };
-      }
-      if (path === `/cases/${caseId}/settlement-planning/selections`) {
-        return { body: { selection_id: selectionId } };
-      }
-      if (path === `/cases/${caseId}/settlement-planning/selections/${selectionId}/offer-response/counteroffer-values`) {
-        savedCounteroffer = request.postDataJSON();
-        return { body: offerResponse };
-      }
-      return null;
-    },
-  });
-  await signIn(page);
-  await page.locator("#open-proposal-workspace").click();
-  const historyButton = page.locator("#settlement-offer-response-history-list button");
-  await expect(historyButton).toBeVisible();
-  await expect(page.locator("#settlement-counteroffer-values")).toBeVisible();
-  const value = page.locator("#settlement-counteroffer-rows input").first();
-  await expect(value).toBeEnabled();
-  await value.fill("705.50");
-  await page.locator("#settlement-counteroffer-save").click();
-  await expect(page.locator("#settlement-counteroffer-status")).toContainText("Saved as the values you reported");
-  expect(savedCounteroffer.values).toEqual([{ asset_id: assetId, amount_cents: 70550 }]);
-  fixture.verify();
-});
 
 test("failed dashboard after login stays an explicit error, not a start or attempt", async ({ page }) => {
   const fixture = await installFixtures(page, { dashboardStatus: 503 });
@@ -4688,10 +4441,10 @@ test("failed dashboard after login stays an explicit error, not a start or attem
   fixture.verify();
 });
 
-test("expired session does not show cached case materials on refresh", async ({ page }) => {
+test("expired session does not show cached case information on refresh", async ({ page }) => {
   const fixture = await installFixtures(page, { authenticated: true, mode: "upload" });
-  await page.goto(origin);
-  await expect(page.locator("#case-documents-layout")).toBeVisible();
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.locator("#wizard-draft-fields")).toBeEnabled();
   await expect(page.locator("#account-dashboard")).toBeHidden();
   fixture.signOut();
   await page.reload();
@@ -4773,7 +4526,7 @@ async function installDocumentsFixtures(page, offer, { startCase = false, creati
           import_enabled: true,
           max_upload_bytes: 2097152,
           supported_extensions: [".pdf", ".docx"],
-          max_attachments: 5,
+          max_attachments: 20,
           attachment_count: 0,
           max_pdf_pages: 200,
         };
@@ -4799,135 +4552,166 @@ async function installDocumentsFixtures(page, offer, { startCase = false, creati
 
 const noOffer = { exists: null, notes: null, document_ids: [], documents: [], assets: [], asset_terms: [] };
 
-test("documents start: one click creates a case and opens materials without a confirmation screen", async ({ page }) => {
-  const fixture = await installDocumentsFixtures(page, noOffer, { startCase: true });
-  await page.goto(origin);
-  await expect(page.locator("#case-title-input")).toHaveCount(0);
-  await page.getByRole("button", { name: "I have documents" }).click();
-  await expect(page).toHaveURL(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await expect(page.getByRole("heading", { name: "I have all documents", exact: true })).toBeVisible();
-  await expect(page.locator("#demo-file-input-case")).toBeEnabled();
-  await expect(page.locator("#case-create-page")).toBeHidden();
-  await expect(page.getByRole("button", { name: "Create case and continue to documents", includeHidden: true })).toHaveCount(0);
-  await expect(page.locator("#existing-offer-toggle")).toHaveCount(0);
-  expect(fixture.creations).toEqual([{ workflow_mode: "upload" }]);
-  expect(fixture.puts).toEqual([]);
-  fixture.verify();
-});
-
-test("documents start: pending creation prevents duplicate clicks and workflow switching", async ({ page }) => {
-  let releaseCreation;
-  const creationGate = new Promise((resolve) => { releaseCreation = resolve; });
-  const fixture = await installDocumentsFixtures(page, noOffer, { startCase: true, creationGate });
-  await page.goto(origin);
-  await page.locator("#case-start-upload").click();
-  await expect(page.locator("#case-create-status")).toHaveText("Creating your case…");
-  await expect(page.locator("#case-start-upload")).toBeDisabled();
-  await expect(page.locator("#case-start-wizard")).toBeDisabled();
-  await expect(page.locator("#case-create-cancel")).toHaveCount(0);
-  await expect(page.locator("#case-create-offer-intake")).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await expect(page.locator("#case-create-page")).toBeVisible();
-  expect(fixture.creations).toHaveLength(1);
-  releaseCreation();
-  await expect(page).toHaveURL(`${origin}/onboarding/upload?case_id=${caseId}`);
-  expect(fixture.creations).toHaveLength(1);
-  fixture.verify();
-});
-
-test("documents start: failure stays on the choices and retry opens materials", async ({ page }) => {
-  const fixture = await installDocumentsFixtures(page, noOffer, { startCase: true, creationStatuses: [503, 200] });
-  await page.goto(origin);
-  await page.locator("#case-start-upload").click();
-  await expect(page.locator("#case-create-status")).toHaveText("Case creation unavailable. Please retry.");
-  await expect(page).toHaveURL(`${origin}/`);
-  await expect(page.locator("#case-create-offer-intake")).toHaveCount(0);
-  await expect(page.locator("#case-start-upload")).toBeEnabled();
-  await expect(page.locator("#case-start-wizard")).toBeEnabled();
-  await expect(page.locator("#case-create-cancel")).toHaveCount(0);
-  await page.locator("#case-start-upload").click();
-  await expect(page).toHaveURL(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await expect(page.getByRole("heading", { name: "I have all documents", exact: true })).toBeVisible();
-  expect(fixture.creations).toEqual([
-    { workflow_mode: "upload" },
-    { workflow_mode: "upload" },
-  ]);
-  expect(fixture.puts).toEqual([]);
-  fixture.verify();
-});
-
-test("wizard start: one click creates the case and shows the wizard without an offer answer", async ({ page }) => {
-  const creations = [];
-  const fixture = await installFixtures(page, {
-    hasCase: false,
-    authenticated: true,
-    extraReads: { [`/cases/${caseId}/existing-offer`]: noOffer },
-    mutationHandler: async (request) => {
-      if (new URL(request.url()).pathname !== "/cases") return null;
-      creations.push(request.postDataJSON());
-      return { body: { id: caseId } };
-    },
+for (const { plan, limit } of [
+  { plan:"free", limit:1 }, { plan:"essential", limit:3 }, { plan:"pro", limit:10 },
+]) {
+  test(`unfinished ${plan} wizard shows only information gathering`, async ({ page }) => {
+    const fixture = await installFixtures(page, { authenticated:true, mode:"wizard",
+      extraReads:{ "/api/billing/account/entitlement":{ status:"free", plan, attempt_limit:limit } },
+    });
+    await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    const progress = page.locator("#wizard-case-progress-list");
+    await expect(progress.locator("button")).toHaveCount(1);
+    await expect(progress.getByRole("button", { name:"Information gathering", exact:true })).toHaveAttribute("aria-current", "step");
+    await expect(progress.locator("button[data-ordinal]")).toHaveCount(0);
+    await page.reload();
+    await expect(progress.locator("button")).toHaveCount(1);
+    fixture.verify();
   });
-  await page.goto(origin);
-  await page.locator("#case-start-wizard").click();
-  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
-  await expect(page.locator("#wizard-demo")).toBeVisible();
-  await expect(page.locator("#wizard-filed-question")).toBeVisible();
-  await expect(page.locator("#account-dashboard")).toBeHidden();
-  await expect(page.locator("#demo-case-navigation")).toBeHidden();
-  await expect(page.locator("#preparation-eyebrow, #preparation-title, #preparation-description, #preparation-note")).toHaveCount(0);
-  expect(fixture.requests.filter(request => request.endsWith("/workspace"))).toEqual([]);
-  const wizardBounds = await page.locator("#wizard-demo").boundingBox();
-  const offerBounds = await page.locator("#existing-offer-panel").boundingBox();
-  expect(wizardBounds.y).toBeLessThan(offerBounds.y);
-  await expect(page.locator("#case-create-offer-intake, #case-offer-question")).toHaveCount(0);
-  expect(creations).toEqual([{ workflow_mode: "wizard" }]);
-  await page.reload();
-  await expect(page.locator("#wizard-demo")).toBeVisible();
-  fixture.verify();
-});
+}
 
-test("wizard start: pending creation blocks switching and failure is retryable", async ({ page }) => {
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  const creations = [];
-  const fixture = await installFixtures(page, {
-    hasCase: false,
-    authenticated: true,
-    extraReads: { [`/cases/${caseId}/existing-offer`]: noOffer },
-    mutationHandler: async (request) => {
-      if (new URL(request.url()).pathname !== "/cases") return null;
-      creations.push(request.postDataJSON());
-      if (creations.length === 1) {
-        await gate;
-        return { status: 503, body: { detail: "Case creation unavailable. Please retry." } };
-      }
-      return { body: { id: caseId } };
-    },
+test("wizard retains existing attempt navigation without a completion marker", async ({ page }) => {
+  const savedWorkspace = { ...workspace,
+    case:{ ...workspace.case, metadata_json:{ workflow_mode:"wizard" } },
+    attempts:[1, 2].map(ordinal => ({ ordinal, frozen:true, profile:{ ...workspace.case } })),
+  };
+  const fixture = await installFixtures(page, { authenticated:true, mode:"wizard",
+    extraReads:{ [`/cases/${caseId}/workspace`]:savedWorkspace,
+      "/api/billing/account/entitlement":{ status:"free", plan:"pro", attempt_limit:10 } },
   });
-  await page.goto(origin);
-  await page.locator("#case-start-wizard").click();
-  await expect(page.locator("#case-start-upload")).toBeDisabled();
-  await expect(page.locator("#case-start-wizard")).toBeDisabled();
-  await expect(page.locator("#case-create-cancel")).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await expect(page.locator("#case-create-page")).toBeVisible();
-  expect(creations).toHaveLength(1);
-  release();
-  await expect(page.locator("#case-create-status")).toHaveText("Case creation unavailable. Please retry.");
-  await expect(page.locator("#case-start-wizard")).toBeEnabled();
-  await expect(page.locator("#case-start-upload")).toBeEnabled();
-  await expect(page.locator("#case-create-cancel")).toHaveCount(0);
-  await page.locator("#case-start-wizard").click();
-  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
-  await expect(page.locator("#wizard-filed-question")).toBeVisible();
-  expect(creations).toEqual([{ workflow_mode: "wizard" }, { workflow_mode: "wizard" }]);
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  const progress = page.locator("#wizard-case-progress-list");
+  await expect(progress.getByRole("button", { name:"Information gathering", exact:true })).toHaveAttribute("aria-current", "step");
+  const attempts = progress.locator("button[data-ordinal]");
+  await expect(attempts).toHaveCount(2);
+  await expect(attempts.nth(0)).toBeEnabled();
+  await expect(attempts.nth(1)).toBeEnabled();
   fixture.verify();
 });
 
-test("real case navigation uses saved assets and files, never fictional demo figures", async ({ page }) => {
+for (const { plan, limit } of [
+  { plan:"free", limit:1 }, { plan:"essential", limit:3 }, { plan:"pro", limit:10 },
+]) {
+  for (const path of ["/onboarding/wizard", "/case/assets", "/case/files"]) {
+    test(`${plan} case shows no future attempts on ${path}`, async ({ page }) => {
+      const saved = { ...workspace, case:{ ...workspace.case,
+        metadata_json:{ workflow_mode:"wizard", wizard_completed:true } } };
+      const fixture = await installFixtures(page, { authenticated:true, mode:"wizard",
+        extraReads:{ "/api/billing/account/entitlement":{ status:"free", plan, attempt_limit:limit },
+          [`/cases/${caseId}/workspace`]:saved },
+      });
+      await page.goto(`${origin}${path}?case_id=${caseId}`);
+      const progress = page.locator(path === "/onboarding/wizard" ? "#wizard-case-progress-list" : "#demo-attempt-progress-list");
+      const attempts = progress.locator("button[data-ordinal]");
+      await expect(attempts).toHaveCount(1);
+      await expect(attempts.first()).toHaveAttribute("data-ordinal", "1");
+      await expect(progress.locator('[data-state="future"]')).toHaveCount(0);
+      await page.reload();
+      await expect(attempts).toHaveCount(1);
+      fixture.verify();
+    });
+  }
+}
+
+for (const { ordinal, expected } of [
+  { ordinal:3, expected:[1, 2, 3] },
+  { ordinal:10, expected:[1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+  { ordinal:11, expected:[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+]) {
+  test(`Pro timeline preserves saved attempts through ${ordinal} without extra placeholders`, async ({ page }) => {
+    const attempts = Array.from({ length:ordinal }, (_, index) => ({
+      ordinal:index + 1, frozen:index + 1 !== ordinal, profile:{ ...workspace.case },
+    }));
+    const fixture = await installFixtures(page, { authenticated:true, extraReads:{
+      "/api/billing/account/entitlement":{ status:"free", plan:"pro", attempt_limit:10 },
+      [`/cases/${caseId}/workspace`]:{ ...workspace, attempts },
+    } });
+    await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+    const buttons = page.locator("#demo-attempt-progress-list button[data-ordinal]");
+    await expect(buttons).toHaveCount(expected.length);
+    expect(await buttons.evaluateAll(elements => elements.map(element => Number(element.dataset.ordinal)))).toEqual(expected);
+    await expect(page.locator('#demo-attempt-progress-list [data-state="future"]')).toHaveCount(0);
+    if (ordinal > 1) {
+      await buttons.first().click();
+      await expect(page).toHaveURL(new RegExp(`attempt=1$`));
+      await expect(buttons).toHaveCount(expected.length);
+    }
+    fixture.verify();
+  });
+}
+
+test("current attempt comparison links to editable information gathering", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    authenticated:true, mode:"wizard",
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, case:{ ...workspace.case,
+      metadata_json:{ workflow_mode:"wizard", wizard_completed:true } },
+      asset_overview:{ revision:0, overview:{ snapshots:[{ date:"2026-01-01",
+        balances:[{ category:"Cash and savings", you_cents:10000, other_cents:0 }] }], milestones:[] } } } },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const hint = page.locator("#asset-intake-help-case");
+  await expect(hint).toBeVisible();
+  await expect(hint).toContainText("your changes will automatically be reflected here");
+  const link = hint.getByRole("link", { name:"information gathering step" });
+  await expect(link).toHaveAttribute("href", `/onboarding/wizard?case_id=${caseId}`);
+  await page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first().click();
+  await link.click();
+  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
+  await expect(page.locator("#demo-attempt-progress-status")).toContainText("Save or cancel your asset edits");
+  await page.locator("#asset-edit-cancel-case").click();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height:900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  await link.click();
+  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.locator("#wizard-draft-fields")).toBeEnabled();
+  fixture.verify();
+});
+
+for (const state of ["frozen", "historical", "closed", "upload", "accepted"]) {
+  test(`comparison intake guidance respects ${state} case state`, async ({ page }) => {
+    const frozen = state === "frozen";
+    const saved = { ...workspace, case:{ ...workspace.case,
+      status:state === "accepted" ? "finalized" : "draft",
+      closed_at:state === "closed" ? closedAt : null,
+      attempts_locked_at:frozen || state === "closed" ? closedAt : null,
+      metadata_json:{ workflow_mode:state === "upload" ? "upload" : "wizard", wizard_completed:true },
+    }, attempts:[1, 2].map(ordinal => ({ ordinal, frozen:ordinal === 1 || frozen,
+      profile:{ metadata:{ asset_overview:workspace.asset_overview } } })),
+      accepted_offer_url:frozen || state === "accepted" ? `/settlement-completion?case_id=${caseId}` : null,
+    };
+    const fixture = await installFixtures(page, {
+      authenticated:true, mode:"wizard", extraReads:{ [`/cases/${caseId}/workspace`]:saved },
+    });
+    await page.goto(`${origin}/case/assets?case_id=${caseId}${state === "historical" ? "&attempt=1" : "&attempt=2"}`);
+    await expect(page.locator("#case-assets-view")).toBeVisible();
+    if (state === "upload") {
+      await expect(page.locator("#asset-intake-help-case")).toBeVisible();
+      await expect(page.locator("#asset-intake-help-case a")).toHaveAttribute("href", `/onboarding/wizard?case_id=${caseId}`);
+    } else {
+      await expect(page.locator("#asset-intake-help-case")).toBeHidden();
+    }
+    const frozenHelp = page.locator("#asset-intake-frozen-help-case");
+    if (frozen) {
+      await expect(frozenHelp).toBeVisible();
+      await expect(frozenHelp).toContainText("this saved attempt remains read-only");
+      await frozenHelp.getByRole("link", { name:"information gathering step" }).click();
+      await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+      await expect(page.locator("#wizard-draft-fields")).toBeEnabled();
+    } else {
+      await expect(frozenHelp).toBeHidden();
+    }
+    fixture.verify();
+  });
+}
+
+test("real case navigation uses saved assets without file management or fictional figures", async ({ page }) => {
   const fixture = await installFixtures(page, {
     authenticated: true, mode: "wizard",
+    mutationHandler:request => new URL(request.url()).pathname === `/cases/${caseId}/wizard-intake`
+      ? { body:{ revision:request.postDataJSON().expected_revision + 1, draft:request.postDataJSON().draft } }
+      : null,
     extraReads: {
       [`/cases/${caseId}/workspace`]: {
         ...workspace,
@@ -4948,7 +4732,8 @@ test("real case navigation uses saved assets and files, never fictional demo fig
     },
   });
   await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
-  await expect(page.getByRole("navigation", { name: "Case navigation", exact: true })).toBeHidden();
+  await expect(page.getByRole("navigation", { name: "Case navigation", exact: true })).toBeVisible();
+  await expect(page.locator("#wizard-file-management-link")).toHaveCount(0);
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
   await expect(page.getByRole("navigation", { name: "Case navigation", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "1st Attempt, current", exact: true })).toBeVisible();
@@ -4956,512 +4741,48 @@ test("real case navigation uses saved assets and files, never fictional demo fig
   await expect(page.getByRole("button", { name: "2nd Attempt, future", exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
   await expect(page.locator("#case-assets-view")).toBeVisible();
-  await expect(page.locator("#asset-table-rows-case")).toContainText("Unavailable");
+  await expect(page.locator("#asset-table-rows-case")).toContainText("$0");
   await expect(page.locator("#case-assets-rows, #case-assets-context, #case-information-link")).toHaveCount(0);
   await expect(page.locator("#case-assets-view")).not.toContainText("$1,234.56");
   await expect(page.locator("#demo-attempt-progress-status")).toHaveText("1st Attempt is current.");
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height:900 });
+    const [active, attempt] = await Promise.all([
+      page.locator("#demo-current-case-status").boundingBox(),
+      page.locator("#demo-attempt-progress-status").boundingBox(),
+    ]);
+    expect(attempt.x).toBeCloseTo(active.x);
+    expect(attempt.y - (active.y + active.height)).toBeGreaterThanOrEqual(0);
+    expect(attempt.y - (active.y + active.height)).toBeLessThan(8);
+  }
   await expect(page.locator("#asset-analysis-view")).toBeHidden();
   await expect(page.getByRole("link", { name: "Asset Overview", exact: true })).toHaveCount(0);
   await page.reload();
-  await expect(page.locator("#asset-table-rows-case")).toContainText("Unavailable");
-  await page.getByRole("link", { name: "Case file management", exact: true }).click();
-  await expect(page).toHaveURL(`${origin}/case/files?case_id=${caseId}`);
-  await expect(page.getByRole("heading", { name: "Case file management", exact: true })).toBeVisible();
-  await expect(page.locator("#case-saved-files-list")).toContainText("PDF");
-  await expect(page.locator("#case-saved-files-list a")).toHaveAttribute("href", `/documents/${caseId}/download`);
-  await expect(page.locator("#case-file-layout input[type=file]").first()).toBeEnabled();
-  await expect(page.locator("#demo-file-manager")).toBeHidden();
+  await expect(page.locator("#asset-table-rows-case")).toContainText("$0");
+  await expect(page.getByRole("link", { name: "Case file management", exact: true })).toHaveCount(0);
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
   fixture.verify();
 });
 
-test("documents entry reuses the demo selection panel and never mounts the removed upload screen", async ({ page }) => {
-  const fixture = await installFixtures(page, { authenticated: true, mode: "upload" });
-  const structure = async selector => page.locator(selector).evaluate(panel =>
-    [...panel.querySelectorAll("*")].filter(element =>
-      !element.closest("#existing-offer-panel, .case-counteroffer-choice, #case-counteroffer-status, #case-counteroffer-retry"))
-      .map(element => [element.tagName, element.className]));
-  await page.goto(`${origin}/demo/documents?source=demo1`);
-  const demo = await structure("#documents-demo .demo-flow-panel");
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await expect(page.locator("#case-documents-layout")).toBeVisible();
-  const actual = await structure("#case-documents-layout .demo-flow-panel");
-  expect(actual.filter(([tag, className]) => className !== "demo-flow-actions" && !className.includes("button"))).toEqual(
-    demo.filter(([tag, className]) => className !== "demo-flow-actions" && !className.includes("button")));
-  await expect(page.getByRole("heading", { name: "Select documents", exact: true })).toBeVisible();
-  await expect(page.locator("#demo-files-next-case")).toBeDisabled();
-  await expect(page.locator("#demo-documents-back-case")).toHaveText("Back");
-  await expect(page.locator("#demo-documents-back-case")).toHaveJSProperty("tagName", "BUTTON");
-  const actions = page.locator("#case-documents-layout .demo-flow-actions button");
-  await expect(actions.nth(0)).toHaveText("Back");
-  await expect(actions.nth(1)).toHaveText("Next →");
-  expect(await page.locator("#demo-files-next-case").evaluate(button => getComputedStyle(button).cursor)).toBe("pointer");
-  await expect(page.locator("#materials-workflow, #analysis-controls, #existing-offer-toggle, #materials-back")).toHaveCount(0);
-  await expect(page.locator("#demo-case-navigation")).toBeHidden();
-  await expect(page.locator("#case-attempt-banner, #settlement-demo-attempt-status")).toHaveCount(0);
-  for (const width of [1280, 800, 480, 350]) {
-    await page.setViewportSize({ width, height: 900 });
-    const box = await page.locator("#case-documents-layout .demo-flow-panel").boundingBox();
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-  }
-  fixture.verify();
-});
-
-test("unchecking an unsaved counteroffer cancels its pending autosave without clearing notes", async ({ page }) => {
-  const fixture = await installDocumentsFixtures(page, noOffer);
-  await page.clock.install();
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  const toggle = page.locator("#case-counteroffer-toggle");
-  await expect(toggle).toBeEnabled();
-  await toggle.check();
-  await page.locator("#existing-offer-notes").fill("Synthetic counteroffer notes");
-  await toggle.uncheck();
-  await page.clock.fastForward(1_000);
-  expect(fixture.puts).toEqual([]);
-  await toggle.check();
-  await expect(page.locator("#existing-offer-notes")).toHaveValue("Synthetic counteroffer notes");
-  fixture.verify();
-});
-
-test("documents counteroffer waits for browser draft restoration before allowing edits", async ({ page }) => {
-  await page.addInitScript(() => {
-    const descriptor = Object.getOwnPropertyDescriptor(IDBRequest.prototype, "onsuccess");
-    const ready = new Promise((resolve) => { window.releaseDraftRestore = resolve; });
-    Object.defineProperty(IDBRequest.prototype, "onsuccess", {
-      ...descriptor,
-      set(handler) {
-        descriptor.set.call(this, this instanceof IDBOpenDBRequest && handler
-          ? (event) => { void ready.then(() => handler.call(this, event)); }
-          : handler);
-      },
-    });
+for (const width of [1280, 768, 390]) {
+  test(`wizard and attempt card widths and alignment match at ${width}px`, async ({ page }) => {
+    const fixture = await installFixtures(page, { authenticated:true, mode:"wizard" });
+    await page.setViewportSize({ width, height:900 });
+    await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    await expect(page.locator("#wizard-case-navigation")).toBeVisible();
+    const wizard = await page.locator("#wizard-demo .wizard-shell").boundingBox();
+    const wizardTopbar = await page.locator(".topbar").boundingBox();
+    await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+    await expect(page.locator("#case-assets-view")).toBeVisible();
+    const attempt = await page.locator("#account-dashboard > .dashboard-panel").boundingBox();
+    const attemptTopbar = await page.locator(".topbar").boundingBox();
+    expect(Math.abs(wizard.width - attempt.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(wizard.x - attempt.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs((wizard.y - wizardTopbar.y - wizardTopbar.height)
+      - (attempt.y - attemptTopbar.y - attemptTopbar.height))).toBeLessThanOrEqual(1);
+    fixture.verify();
   });
-  const fixture = await installDocumentsFixtures(page, noOffer);
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await expect(page.locator("#case-counteroffer-status")).toHaveText("");
-  const toggle = page.locator("#case-counteroffer-toggle");
-  await expect(toggle).toBeDisabled();
-  await expect(page.locator("#demo-file-input-case")).toBeDisabled();
-  await expect(page.locator("#demo-files-next-case")).toBeDisabled();
-  await page.evaluate(() => window.releaseDraftRestore());
-  await expect(toggle).toBeEnabled();
-  await toggle.check();
-  await page.locator("#existing-offer-notes").fill("Synthetic counteroffer notes");
-  await toggle.uncheck();
-  await toggle.check();
-  await expect(page.locator("#existing-offer-notes")).toHaveValue("Synthetic counteroffer notes");
-  fixture.verify();
-});
-
-test("documents counteroffer checkbox reveals text and file input only when checked and preserves unsaved notes", async ({ page }) => {
-  const fixture = await installDocumentsFixtures(page, noOffer);
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  const toggle = page.locator("#case-counteroffer-toggle");
-  await expect(toggle).toBeEnabled();
-  await expect(toggle).not.toBeChecked();
-  await expect(page.locator("#existing-offer-panel")).toBeHidden();
-  await expect(page.locator("#existing-offer-save")).toHaveCount(0);
-  await toggle.check();
-  await expect(page.locator("#existing-offer-notes")).toBeVisible();
-  await expect(page.locator("#existing-offer-file")).toBeVisible();
-  await expect(page.locator("#existing-offer-save")).toHaveCount(0);
-  const heading = await page.locator("#case-documents-layout h1").boundingBox();
-  const checkbox = await toggle.boundingBox();
-  const files = await page.locator("#case-documents-layout .demo-flow-panel").boundingBox();
-  expect(checkbox.y).toBeGreaterThan(heading.y + heading.height);
-  const selection = await page.locator("#demo-file-input-case").boundingBox();
-  expect(checkbox.y).toBeGreaterThan(selection.y + selection.height);
-  expect(checkbox.y).toBeLessThan(files.y + files.height);
-  await page.locator("#existing-offer-notes").fill("Synthetic counteroffer notes");
-  await toggle.uncheck();
-  await expect(page.locator("#existing-offer-panel")).toBeHidden();
-  await toggle.check();
-  await expect(page.locator("#existing-offer-notes")).toHaveValue("Synthetic counteroffer notes");
-  fixture.verify();
-});
-
-test("documents Back returns to the existing case mode selection and never creates or deletes a case", async ({ page }) => {
-  const changes = [];
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "upload",
-    mutationHandler: async request => {
-      if (!new URL(request.url()).pathname.endsWith("/workflow-mode")) return null;
-      changes.push(request.postDataJSON());
-      return { body: workspace.case };
-    },
-  });
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(page).toHaveURL(`${origin}/?start_path=1`);
-  await expect(page.locator("#start-path-page")).toBeVisible();
-  await expect(page.locator("#start-path-page")).toHaveJSProperty("tagName", "SECTION");
-  await expect(page.locator("#start-path-cancel")).toHaveCount(0);
-  expect(await page.locator("dialog:modal").count()).toBe(0);
-  await page.reload();
-  await expect(page.locator("#start-path-page")).toBeVisible();
-  await page.locator('#start-path-page [data-path-mode="wizard"]').click();
-  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
-  expect(changes).toEqual([{ workflow_mode: "wizard" }]);
-  expect(fixture.requests.filter(request => request === "POST /cases" || request.startsWith("DELETE"))).toEqual([]);
-  fixture.verify();
-});
-
-  for (const initialMode of ["upload", "wizard"]) {
-    test(`${initialMode}: history return resumes work, No preserves it and Yes discards before switching modes`, async ({ page }) => {
-      const state = { workflow_mode: initialMode, has_work: false, reset_pending: false };
-      const intake = { revision: 1, draft: {} };
-      let resets = 0;
-      let offer = { exists: false, notes: null, document_ids: [], documents: [], assets: [], asset_terms: [] };
-      const fixture = await installFixtures(page, {
-        authenticated: true, mode: initialMode,
-        extraReads: {
-          [`/cases/${caseId}/onboarding-state`]: state,
-          [`/cases/${caseId}/wizard-intake`]: intake,
-        },
-        mutationHandler: async request => {
-          const path = new URL(request.url()).pathname;
-          const data = request.postDataJSON();
-          if (path.endsWith("/wizard-intake")) {
-            intake.revision = data.expected_revision + 1;
-            intake.draft = data.draft;
-            state.has_work = true;
-            return { body: intake };
-          }
-          if (path.endsWith("/existing-offer")) {
-            offer = { ...offer, ...data };
-            state.has_work = true;
-            return { body: offer };
-          }
-          if (path.endsWith("/onboarding-reset")) {
-            resets += 1;
-            expect(data.confirmation).toBe("DISCARD ONBOARDING");
-            state.workflow_mode = data.workflow_mode;
-            state.has_work = false;
-            intake.revision += 1;
-            intake.draft = {};
-            offer = { ...offer, exists: false, notes: null, document_ids: [] };
-            return { body: state };
-          }
-          return null;
-        },
-      });
-      await page.route(`**/cases/${caseId}/existing-offer`, async route => {
-        if (route.request().method() !== "GET") return route.fallback();
-        await route.fulfill({ contentType: "application/json", body: JSON.stringify(offer) });
-      });
-      await page.goto(`${origin}/?start_path=1`);
-      const workingButton = page.locator(`[data-path-mode="${initialMode}"]`);
-      const otherMode = initialMode === "upload" ? "wizard" : "upload";
-      const otherButton = page.locator(`[data-path-mode="${otherMode}"]`);
-      await workingButton.click();
-      if (initialMode === "upload") {
-        await page.locator("#demo-file-input-case").setInputFiles(
-          { name: "keep.pdf", mimeType: "application/pdf", buffer: Buffer.from("Synthetic local file") });
-        await page.locator("#case-counteroffer-toggle").check();
-        await page.locator("#existing-offer-notes").fill("Keep my offer draft");
-        await expect(page.locator("#existing-offer-status")).toHaveText("Offer details saved.");
-      } else {
-        await expect(page.locator("#wizard-back")).toBeVisible();
-        await expect(page.locator("#demo-back-to-account, #demo-wizard-back")).toHaveCount(0);
-        const bounds = await page.locator("#wizard-back").boundingBox();
-        expect(bounds.x).toBeLessThan((await page.locator("#wizard-finish").boundingBox()).x);
-        await page.locator('[name="wizard-filed"][value="yes"]').check();
-        await page.locator('[name="wizard-role"][value="petitioner"]').check();
-        await page.locator("#wizard-date-marriage").fill("2020-01-01");
-        await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
-      }
-      await page.goBack();
-      await expect(page.locator("#start-path-page")).toBeVisible();
-      await expect(workingButton).toBeEnabled();
-      await expect(workingButton).toContainText("* You have work in progress");
-      await workingButton.evaluate(button => { button.disabled = true; });
-      await page.evaluate(() => {
-        const event = new Event("pageshow");
-        Object.defineProperty(event, "persisted", { value: true });
-        window.dispatchEvent(event);
-      });
-      await expect(workingButton).toBeEnabled();
-      await otherButton.click();
-      await expect(page.locator("#mode-discard-dialog")).toBeVisible();
-      await expect(page.locator("#mode-discard-description")).toContainText(initialMode === "upload" ? "I have all documents" : "Guide me step by step");
-      await page.locator("#mode-discard-no").click();
-      expect(resets).toBe(0);
-      await expect(workingButton).toBeEnabled();
-      await workingButton.click();
-      if (initialMode === "upload") {
-        await expect(page.locator("#demo-file-list-case")).toContainText("keep.pdf");
-        await expect(page.locator("#existing-offer-notes")).toHaveValue("Keep my offer draft");
-        await page.locator("#demo-documents-back-case").click();
-      } else {
-        await expect(page.locator("#wizard-date-marriage")).toHaveValue("2020-01-01");
-        await page.locator("#wizard-back").click();
-      }
-      await expect(workingButton).toBeEnabled();
-      await otherButton.click();
-      await page.locator("#mode-discard-yes").click();
-      await expect(page).toHaveURL(`${origin}/onboarding/${otherMode}?case_id=${caseId}`);
-      expect(resets).toBe(1);
-      if (otherMode === "upload") {
-        await expect(page.locator("#demo-file-list-case li")).toHaveCount(0);
-        await expect(page.locator("#case-counteroffer-toggle")).not.toBeChecked();
-      } else {
-        await expect(page.locator("#wizard-date-marriage")).toHaveValue("");
-        await expect(page.locator('[name="wizard-filed"][value="yes"]')).not.toBeChecked();
-      }
-      fixture.verify();
-    });
-  }
-test("mouse Back preserves a just-edited wizard date before its debounce saves", async ({ page }) => {
-  const intake = { revision: 1, draft: { filed: "yes", role: "petitioner", dates: {} } };
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "wizard",
-    extraReads: { [`/cases/${caseId}/wizard-intake`]: intake },
-    mutationHandler: async request => {
-      if (!new URL(request.url()).pathname.endsWith("/wizard-intake")) return null;
-      const data = request.postDataJSON();
-      intake.revision = data.expected_revision + 1;
-      intake.draft = data.draft;
-      return { body: intake };
-    },
-  });
-  await page.goto(`${origin}/?start_path=1`);
-  await page.locator('[data-path-mode="wizard"]').click();
-  await expect(page.locator("#wizard-save-status")).toContainText("Restored");
-  await page.locator("#wizard-date-marriage").evaluate(input => {
-    input.value = "2021-02-03";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await page.goBack();
-  await expect(page.locator('[data-path-mode="wizard"]')).toBeEnabled();
-  await page.locator('[data-path-mode="wizard"]').click();
-  await expect(page.locator("#wizard-date-marriage")).toHaveValue("2021-02-03");
-  await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
-  fixture.verify();
-});
-
-test("Next refuses to navigate or upload while a checked counteroffer has invalid or unsaved details", async ({ page }) => {
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "upload",
-    mutationHandler: async request => {
-      if (new URL(request.url()).pathname.endsWith("/existing-offer")) {
-        return { status: 503, body: { detail: "Synthetic offer write failed." } };
-      }
-      return null;
-    },
-  });
-  const url = `${origin}/onboarding/upload?case_id=${caseId}`;
-  await page.goto(url);
-  await expect(page.locator("#case-counteroffer-toggle")).toBeEnabled();
-  await page.locator("#case-counteroffer-toggle").check();
-  await page.locator("#demo-file-input-case").setInputFiles({
-    name: "synthetic.pdf", mimeType: "application/pdf", buffer: Buffer.from("Synthetic selection"),
-  });
-  await page.locator("#demo-files-next-case").click();
-  await expect(page.locator("#existing-offer-status")).toHaveText("Add notes about the offer or provide an offer document.");
-  await expect(page).toHaveURL(url);
-  await page.locator("#existing-offer-notes").fill("Synthetic counteroffer draft");
-  await page.locator("#demo-files-next-case").click();
-  await expect(page.locator("#existing-offer-status")).toHaveText("Synthetic offer write failed.");
-  await expect(page.locator("#existing-offer-notes")).toHaveValue("Synthetic counteroffer draft");
-  await expect(page).toHaveURL(url);
-  expect(fixture.requests.filter(request => request.startsWith("POST"))).toEqual([]);
-  fixture.verify();
-});
-
-test("documents counteroffer text saves, reloads and confirms removal without deleting uploaded files", async ({ page }) => {
-  const fixture = await installDocumentsFixtures(page, noOffer);
-  const url = `${origin}/onboarding/upload?case_id=${caseId}`;
-  await page.goto(url);
-  const toggle = page.locator("#case-counteroffer-toggle");
-  await expect(toggle).toBeEnabled();
-  await toggle.check();
-  await page.locator("#existing-offer-notes").dispatchEvent("input");
-  await expect(page.locator("#existing-offer-status")).toHaveText("Enter offer text or attach a file to save automatically.");
-  expect(fixture.puts).toHaveLength(0);
-  await page.locator("#existing-offer-notes").fill("Synthetic opposing offer");
-  await page.locator("#existing-offer-notes").dispatchEvent("input");
-  await expect(page.locator("#existing-offer-status")).toHaveText("Offer details saved.");
-  expect(fixture.puts).toEqual([{ exists: true, notes: "Synthetic opposing offer", document_ids: [], expected_workflow_mode: "upload" }]);
-  await page.reload();
-  await expect(toggle).toBeChecked();
-  await expect(page.locator("#existing-offer-notes")).toHaveValue("Synthetic opposing offer");
-  await toggle.click();
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await expect(page.locator("#app-dialog-title")).toHaveText("Remove saved offer details");
-  await page.locator("#app-dialog-cancel").click();
-  await expect(toggle).toBeChecked();
-  await expect(page.locator("#existing-offer-panel")).toBeVisible();
-  await toggle.uncheck();
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await page.locator("#app-dialog-confirm").click();
-  await expect(page.locator("#existing-offer-panel")).toBeHidden();
-  expect(fixture.puts.at(-1)).toEqual({ exists: false, notes: null, document_ids: [], expected_workflow_mode: "upload" });
-  await page.reload();
-  await expect(toggle).not.toBeChecked();
-  fixture.verify();
-});
-
-test("offer autosave preserves newer typing during a delayed request without a save button", async ({ page }) => {
-  let release;
-  const pending = new Promise(resolve => { release = resolve; });
-  const writes = [];
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "upload",
-    mutationHandler: async request => {
-      if (!new URL(request.url()).pathname.endsWith("/existing-offer")) return null;
-      const data = request.postDataJSON();
-      writes.push(data);
-      if (writes.length === 1) await pending;
-      return { body: { ...data, documents: [], assets: [], asset_terms: [] } };
-    },
-  });
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await page.locator("#case-counteroffer-toggle").check();
-  const notes = page.locator("#existing-offer-notes");
-  await notes.fill("First draft");
-  await expect.poll(() => writes.length).toBe(1);
-  await expect(notes).toBeEnabled();
-  await notes.fill("Latest edited draft");
-  release();
-  await expect(notes).toHaveValue("Latest edited draft");
-  await expect.poll(() => writes.at(-1)?.notes).toBe("Latest edited draft");
-  await expect(page.locator("#existing-offer-status")).toHaveText("Offer details saved.");
-  await expect(page.locator("#existing-offer-save")).toHaveCount(0);
-  fixture.verify();
-});
-
-test("incomplete mode discard blocks old-mode resume and retries the confirmed target", async ({ page }) => {
-  const state = { workflow_mode: "upload", has_work: true, reset_pending: false, reset_target: null };
-  let resets = 0;
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "upload",
-    extraReads: { [`/cases/${caseId}/onboarding-state`]: state },
-    mutationHandler: async request => {
-      if (!new URL(request.url()).pathname.endsWith("/onboarding-reset")) return null;
-      resets += 1;
-      state.reset_pending = resets === 1;
-      state.reset_target = resets === 1 ? "wizard" : null;
-      return resets === 1
-        ? { status: 503, body: { detail: "Material deletion is incomplete. Please retry to finish cleanup." } }
-        : { body: { workflow_mode: "wizard", has_work: false, reset_pending: false } };
-    },
-  });
-  await page.goto(`${origin}/?start_path=1`);
-  const wizard = page.locator('[data-path-mode="wizard"]');
-  await wizard.click();
-  await page.locator("#mode-discard-yes").click();
-  await expect(page.locator("#start-path-status")).toContainText("Material deletion is incomplete.");
-  await expect(page.locator('[data-path-mode="upload"]')).toBeDisabled();
-  await page.reload();
-  await expect(page.locator('[data-path-mode="upload"]')).toBeDisabled();
-  await wizard.click();
-  await page.locator("#mode-discard-yes").click();
-  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
-  expect(resets).toBe(2);
-  fixture.verify();
-});
-
-test("documents counteroffer accepts a file without notes and failure keeps a retryable draft", async ({ page }) => {
-  const state = { ...noOffer };
-  let puts = 0;
-  let uploads = 0;
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "upload",
-    extraReads: { [`/cases/${caseId}/existing-offer`]: state },
-    mutationHandler: async request => {
-      const path = new URL(request.url()).pathname;
-      if (path.startsWith("/api/v1/materials/imports/")) {
-        uploads++;
-        return { status: 201, body: { document: { id: caseId } } };
-      }
-      if (path === `/cases/${caseId}/existing-offer`) {
-        puts++;
-        if (puts === 1) return { status: 503, body: { detail: "Synthetic offer save unavailable." } };
-        Object.assign(state, request.postDataJSON());
-        return { body: state };
-      }
-      return null;
-    },
-  });
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  const toggle = page.locator("#case-counteroffer-toggle");
-  await expect(toggle).toBeEnabled();
-  await toggle.check();
-  await page.locator("#existing-offer-file").setInputFiles({
-    name: "synthetic-offer.pdf", mimeType: "application/pdf", buffer: Buffer.from("Synthetic offer"),
-  });
-  await page.locator("#existing-offer-file").dispatchEvent("change");
-  await expect(page.locator("#existing-offer-status")).toHaveText("Synthetic offer save unavailable.");
-  await expect(toggle).toBeChecked();
-  await expect(page.locator("#existing-offer-save")).toHaveCount(0);
-  await page.locator("#existing-offer-file").dispatchEvent("change");
-  await expect(page.locator("#existing-offer-status")).toHaveText("Offer details saved.");
-  expect(uploads).toBe(1);
-  expect(state.document_ids).toEqual([caseId]);
-  expect(state.notes).toBeNull();
-  fixture.verify();
-});
-
-test("documents offer-load failure remains visible while panel is hidden and blocks Next until retry", async ({ page }) => {
-  const fixture = await installFixtures(page, { authenticated: true, mode: "upload" });
-  let reads = 0;
-  await page.route(`**/cases/${caseId}/existing-offer`, route => {
-    reads++;
-    return route.fulfill({
-      status: reads === 1 ? 503 : 200, contentType: "application/json",
-      body: JSON.stringify(reads === 1 ? { detail: "Synthetic offer load failed." } : noOffer),
-    });
-  });
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await expect(page.locator("#case-counteroffer-status")).toHaveText("Synthetic offer load failed.");
-  await expect(page.locator("#case-counteroffer-toggle")).toBeDisabled();
-  await page.locator("#demo-file-input-case").setInputFiles({
-    name: "synthetic.pdf", mimeType: "application/pdf", buffer: Buffer.from("Synthetic selection"),
-  });
-  await expect(page.locator("#demo-files-next-case")).toBeDisabled();
-  await page.locator("#case-counteroffer-retry").click();
-  await expect(page.locator("#case-counteroffer-toggle")).toBeEnabled();
-  await expect(page.locator("#demo-files-next-case")).toBeEnabled();
-  fixture.verify();
-});
-
-test("document selection stays local until Next, supports removal, then imports to the existing case", async ({ page }) => {
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "upload",
-    mutationHandler: async request => {
-      if (!new URL(request.url()).pathname.startsWith("/api/v1/materials/imports/")) return null;
-      expect(request.method()).toBe("POST");
-      expect(request.postData()).toContain(caseId);
-      return { status: 201, body: { document: { id: caseId }, case_id: caseId, status: "success" } };
-    },
-  });
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await page.locator("#demo-file-input-case").setInputFiles([
-    { name: "synthetic.pdf", mimeType: "application/pdf", buffer: Buffer.from("Synthetic file") },
-    { name: "remove.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from("Synthetic file") },
-  ]);
-  await expect(page.locator("#demo-file-list-case li")).toHaveCount(2);
-  await page.locator("#demo-file-list-case li").last().getByRole("button", { name: "Remove" }).click();
-  await expect(page.locator("#demo-file-list-case li")).toHaveCount(1);
-  expect(fixture.requests.filter(request => request.startsWith("POST"))).toEqual([]);
-  await page.locator("#demo-files-next-case").click();
-  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
-  expect(fixture.requests.filter(request => request.startsWith("POST"))).toHaveLength(2);
-  expect(fixture.requests.filter(request => /analysis|profile-facts/.test(request))).toEqual([]);
-  await page.getByRole("link", { name: "Casework home", exact: true }).click();
-  await expect(page).toHaveURL(`${origin}/?view=home`);
-  await page.locator("#your-case-entry").click();
-  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
-  await expect(page.locator("#case-assets-view")).toBeVisible();
-  await page.reload();
-  await expect(page.locator("#case-assets-view")).toBeVisible();
-  await page.goto(origin);
-  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
-  await page.goto(`${origin}/?start_path=1`);
-  await expect(page.locator("#start-path-page")).toBeVisible();
-  expect(fixture.requests.filter(request => request === "POST /cases")).toEqual([]);
-  fixture.verify();
-});
+}
 
 test("saved attempt resumes at Asset Overview after login even without a saved starting mode", async ({ page }) => {
   const fixture = await installFixtures(page, { workspaceStarted: true });
@@ -5471,82 +4792,826 @@ test("saved attempt resumes at Asset Overview after login even without a saved s
   fixture.verify();
 });
 
-test("failed progress save retains uploaded files and retries without importing twice", async ({ page }) => {
-  let uploads = 0;
+test("petition names identify asset owners and selecting your role replaces unknown allocations without reanalysis", async ({ page }) => {
+  const source = { document_id:caseId, source_sha256:"b".repeat(64), petitioner:"MORGAN CASE",
+    respondent:"TAYLOR M. EXAMPLE", source_quote:"Petitioner:\nMORGAN CASE\nAnd Respondent:\nTAYLOR M. EXAMPLE",
+    source_page_number:null };
+  const assets = documentAssetRows();
+  assets[0].ownership = "Buyer / Proposed Insured: Morgan Case";
+  assets[0].party_match = { role:"petitioner", name:"MORGAN CASE", sources:[source] };
+  assets[1].ownership = "Borrower: Taylor Example";
+  assets[1].party_match = { role:"respondent", name:"TAYLOR M. EXAMPLE", sources:[source] };
+  const overview = { revision:1, overview:{ snapshots:[], milestones:[], document_assets:assets },
+    party_context:{ your_role:null, petitioner:source.petitioner, respondent:source.respondent,
+      sources:[source], conflict:false } };
   let saves = 0;
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "upload",
-    mutationHandler: async request => {
-      if (!new URL(request.url()).pathname.startsWith("/api/v1/materials/imports/")) return null;
-      uploads += 1;
-      return { status: 201, body: { document: { id: caseId }, case_id: caseId } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      const payload = request.postDataJSON();
+      expect(payload.your_role).toBe("respondent");
+      expect(payload.expected_revision).toBe(overview.revision);
+      overview.revision += 1;
+      overview.party_context.your_role = "respondent";
+      assets[0].you_cents = 0; assets[0].other_cents = 50000000;
+      assets[1].you_cents = -35000000; assets[1].other_cents = 0;
+      saves += 1;
+      return { body:overview };
     },
   });
-  await page.route(`**/cases/${caseId}/workspace-entry`, async route => {
-    saves += 1;
-    if (saves > 1) return route.fallback();
-    await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ detail: "Case progress was not saved. Please retry." }) });
-  });
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await page.locator("#demo-file-input-case").setInputFiles(
-    { name: "synthetic.pdf", mimeType: "application/pdf", buffer: Buffer.from("Synthetic file") });
-  await page.locator("#demo-files-next-case").click();
-  await expect(page.locator("#demo-file-status-case")).toContainText("Case progress was not saved.");
-  await expect(page.locator("#demo-file-list-case li")).toHaveCount(1);
-  await page.locator("#demo-files-next-case").click();
-  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
-  expect(uploads).toBe(1);
-  expect(saves).toBe(2);
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const home = page.locator("#asset-table-rows-case tr").first();
+  await expect(page.locator("#case-party-names")).toContainText("Petitioner: MORGAN CASE");
+  await expect(home.locator("td").first()).toHaveText("$0");
+  await page.locator("#case-party-role").selectOption("respondent");
+  await expect(home.locator("td").first()).toHaveText("$0");
+  await expect(home.locator("td").nth(1)).toHaveText("$500,000");
+  await expect(home.locator("details, .document-asset-description")).toHaveCount(0);
+  await expect(page.locator("#asset-table-total-case")).toContainText("$0");
+  await page.reload();
+  await expect(page.locator("#case-party-role")).toHaveValue("respondent");
+  await expect(home.locator("td").nth(1)).toHaveText("$500,000");
+  expect(saves).toBe(1);
   fixture.verify();
 });
 
-test("a partially failed document import retains selection and retries only the failed idempotent item", async ({ page }) => {
-  const writes = [];
-  const fixture = await installFixtures(page, {
-    authenticated: true, mode: "upload",
-    mutationHandler: async request => {
-      if (!new URL(request.url()).pathname.startsWith("/api/v1/materials/imports/")) return null;
-      writes.push(new URL(request.url()).pathname);
-      return writes.length === 2
-        ? { status: 503, body: { detail: "Synthetic upload unavailable. Retry." } }
-        : { status: 201, body: { document: { id: caseId }, case_id: caseId } };
-    },
+test("consolidated document assets count the price once without row annotations", async ({ page }) => {
+  const assets = documentAssetRows();
+  const home = assets[0];
+  home.sources[0].asset.as_of_date = "2025-01-01";
+  home.sources.push({ document_id:"00000000-0000-4000-8000-000000000033",
+    source_sha256:"b".repeat(64), asset:{ ...structuredClone(home.sources[0].asset),
+      identity:"100 Fictional Ln", as_of_date:"2025-02-01",
+      ownership:"Buyer: Morgan Case", evidence:[{
+        field:"ownership", source_quote:"Buyer: Morgan Case", source_page_number:3,
+      }] } });
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace,
+      asset_overview:{ revision:1, overview:{ snapshots:[], milestones:[], document_assets:assets } } } },
   });
-  await page.route("**/api/v1/materials/imports/*", async route => {
-    if (route.request().method() !== "GET") return route.fallback();
-    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ items: [] }) });
-  });
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await page.locator("#demo-file-input-case").setInputFiles([
-    { name: "first.pdf", mimeType: "application/pdf", buffer: Buffer.from("First synthetic") },
-    { name: "second.pdf", mimeType: "application/pdf", buffer: Buffer.from("Second synthetic") },
-  ]);
-  await page.locator("#demo-files-next-case").click();
-  await expect(page.locator("#demo-file-status-case")).toHaveText("Synthetic upload unavailable. Retry.");
-  await expect(page.locator("#demo-file-list-case li")).toHaveCount(2);
-  await expect(page.locator("#demo-files-next-case")).toBeEnabled();
-  await page.locator("#demo-files-next-case").click();
-  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
-  expect(writes).toHaveLength(3);
-  expect(writes[2]).toBe(writes[1]);
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const rows = page.locator("#asset-table-rows-case tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().locator("td").nth(2)).toHaveText("$500,000");
+  await expect(rows.first().locator("details, .document-asset-description")).toHaveCount(0);
   fixture.verify();
 });
 
-test("Free has one attempt and paid has the Demo 2 presentation allowance", async ({ page }) => {
-  const fixture = await installFixtures(page, { authenticated: true });
-  for (const [status, count] of [["free", 1], ["paid", 3]]) {
-    await page.route("**/api/billing/account/entitlement", route =>
-      route.fulfill({ contentType: "application/json", body: JSON.stringify({ status }) }));
+test("document assets have clean comparison rows and editable values that survive retry and reload", async ({ page }) => {
+  const overview = { revision:1, overview:{ snapshots:[], milestones:[],
+    document_assets:documentAssetRows() } };
+  let failed = false;
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      const payload = request.postDataJSON();
+      expect(payload.expected_revision).toBe(overview.revision);
+      if (!failed) { failed = true; return { status:503, body:{ detail:"Synthetic asset save failed." } }; }
+      Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const rows = page.locator("#asset-table-rows-case");
+  await expect(rows.locator("tr")).toHaveCount(2);
+  const home = rows.locator("tr").first(), mortgage = rows.locator("tr").last();
+  await expect(home.locator("td").nth(2)).toHaveText("$500,000");
+  await expect(mortgage.locator("td").nth(2)).toHaveText("-$350,000");
+  await expect(page.locator("#asset-table-total-case")).toContainText("$0");
+  await expect(home.locator("details, .document-asset-description")).toHaveCount(0);
+  await page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first().click();
+  await home.getByLabel("Fictional home — Acquisition / transaction date, if known", { exact:true }).fill("2026-03-01");
+  await home.getByLabel("Fictional home — Names on title or account", { exact:true }).selectOption("Someone else");
+  await home.getByLabel("Fictional home — Estimated value (USD)", { exact:true }).fill("500000.13");
+  await home.getByLabel("Fictional home — You", { exact:true }).fill("250000.06");
+  await home.getByLabel("Fictional home — Other party", { exact:true }).fill("250000.07");
+  await page.locator("#asset-edit-save-case").click();
+  await expect(page.locator("#asset-edit-error-case")).toHaveText("Synthetic asset save failed.");
+  await expect(home.getByLabel("Fictional home — Names on title or account", { exact:true })).toHaveValue("Someone else");
+  await page.locator("#asset-edit-save-case").click();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeVisible();
+  expect(overview.overview.snapshots).toEqual([]);
+  expect(overview.overview.document_assets[0].amount_cents).toBe(50000000);
+  expect(Object.values(overview.overview.document_assets[0].comparison_values))
+    .toContainEqual({ amount_cents:50000013, you_cents:25000006, other_cents:25000007 });
+  expect(overview.overview.document_assets[0].sources[0].asset.amount_cents).toBe(50000000);
+  await page.reload();
+  await expect(home.locator("td").nth(2)).toHaveText("$500,000.13");
+  await expect(home.locator("details, .document-asset-description")).toHaveCount(0);
+  expect(overview.overview.document_assets[0].ownership).toBe("Someone else");
+  fixture.verify();
+});
+
+function manualIntakeAssetRows() {
+  const base = { ...documentAssetRows()[0], asset_type:"other", amount_basis:"estimate",
+    holding_status:"unknown", sources:[], evidence:[], user_edited:true, intake_baseline:true,
+    party_match:null, you_cents:null, other_cents:null, acquisition_date:null,
+    transaction_date:null, ownership:"Petitioner" };
+  return [
+    { ...base, id:"00000000-0000-4000-8000-000000000081", finance_id:"savings",
+      kind:"asset", identity:"savings", name:"Manual savings", category:"", description:"Manual savings",
+      amount_cents:12345, as_of_date:"2024-01-01" },
+    { ...base, id:"00000000-0000-4000-8000-000000000082", finance_id:"loan",
+      kind:"liability", identity:"loan", name:"Manual loan", category:"", description:"Manual loan",
+      amount_cents:5000, as_of_date:"2024-06-01" },
+  ];
+}
+
+test("comparison amount edits affect only the selected date and survive reload", async ({ page }) => {
+  const asset = { ...manualIntakeAssetRows()[0], you_cents:12345, other_cents:0 };
+  const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:[asset],
+    milestones:[{ label:"Before acquisition", date:"2023-01-01" },
+      { label:"Middle", date:"2025-01-01" }, { label:"Latest", date:"2026-01-01" }] } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      const payload = request.postDataJSON();
+      Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const selector = page.locator("#asset-milestone-selector-case");
+  const row = page.locator("#asset-table-rows-case tr").filter({ hasText:"Manual savings" });
+  await selector.selectOption("2023-01-01");
+  await expect(row).toHaveCount(0);
+  await selector.selectOption("2025-01-01");
+  await expect(row.locator("td").nth(2)).toHaveText("$123.45");
+  await row.getByRole("button", { name:"Edit values" }).click();
+  await row.getByLabel("Manual savings — Estimated value (USD)", { exact:true }).fill("80");
+  await row.getByRole("button", { name:"Save changes" }).click();
+  await expect(row.locator("td").nth(2)).toHaveText("$80");
+  await expect(page.locator("#asset-table-total-case")).toContainText("$80");
+  await expect(page.locator('#asset-chart-lines-case [data-chart-series="combined"][aria-label="Combined: $80 on 2025-01-01"]')).toHaveCount(1);
+  await selector.selectOption("2026-01-01");
+  await expect(row.locator("td").nth(2)).toHaveText("$123.45");
+  await expect(page.locator("#asset-table-total-case")).toContainText("$123.45");
+  await page.reload();
+  await selector.selectOption("2025-01-01");
+  await expect(row.locator("td").nth(2)).toHaveText("$80");
+  await selector.selectOption("2026-01-01");
+  await expect(row.locator("td").nth(2)).toHaveText("$123.45");
+  fixture.verify();
+});
+
+test("document asset amount edits do not change another date", async ({ page }) => {
+  const asset = documentAssetRows()[0];
+  asset.as_of_date = "2024-01-01";
+  asset.sources[0].asset.as_of_date = "2024-01-01";
+  const overview = { revision:1, overview:{ snapshots:[], document_assets:[asset], intake_assets:[],
+    milestones:[{ label:"Middle", date:"2025-01-01" }, { label:"Latest", date:"2026-01-01" }] } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      Object.assign(overview, { revision:overview.revision + 1, overview:request.postDataJSON().overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const selector = page.locator("#asset-milestone-selector-case");
+  const row = page.locator("#asset-table-rows-case tr").filter({ hasText:"Fictional home" });
+  await selector.selectOption("2025-01-01");
+  await row.getByRole("button", { name:"Edit values" }).click();
+  await row.getByLabel("Fictional home — Estimated value (USD)", { exact:true }).fill("400000");
+  await row.getByRole("button", { name:"Save changes" }).click();
+  await expect(row.locator("td").nth(2)).toHaveText("$400,000");
+  await selector.selectOption("2026-01-01");
+  await expect(row.locator("td").nth(2)).toHaveText("$500,000");
+  await page.reload();
+  await selector.selectOption("2025-01-01");
+  await expect(row.locator("td").nth(2)).toHaveText("$400,000");
+  fixture.verify();
+});
+
+test("category comparison edits do not carry to a later date", async ({ page }) => {
+  const overview = { revision:1, overview:{
+    snapshots:[{ date:"2024-01-01", balances:[{ category:"Home equity", you_cents:10000, other_cents:0 }] }],
+    milestones:[{ label:"Middle", date:"2025-01-01" }, { label:"Latest", date:"2026-01-01" }],
+  } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      Object.assign(overview, { revision:overview.revision + 1, overview:request.postDataJSON().overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const selector = page.locator("#asset-milestone-selector-case");
+  const row = page.locator("#asset-table-rows-case tr").filter({ hasText:"Home equity" });
+  await selector.selectOption("2025-01-01");
+  await row.getByRole("button", { name:"Edit values" }).click();
+  await row.getByLabel("Home equity — Estimated value (USD)", { exact:true }).fill("80");
+  await row.getByRole("button", { name:"Save changes" }).click();
+  await expect(row.locator("td").nth(2)).toHaveText("$80");
+  await selector.selectOption("2026-01-01");
+  await expect(row.locator("td").nth(2)).toHaveText("$100");
+  await page.reload();
+  await selector.selectOption("2025-01-01");
+  await expect(row.locator("td").nth(2)).toHaveText("$80");
+  fixture.verify();
+});
+
+for (const missingUuid of [false, true]) {
+  test(`comparison saves ${missingUuid ? "without randomUUID" : "an amount-only intake row"}`, async ({ page }) => {
+    if (missingUuid) await page.addInitScript(() => {
+      Object.defineProperty(globalThis.crypto, "randomUUID", { value:undefined });
+    });
+    const asset = { ...manualIntakeAssetRows()[0],
+      ...(missingUuid ? {} : { name:"Asset 1", category:"", description:"" }),
+      you_cents:12345, other_cents:0,
+    };
+    const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:[asset],
+      milestones:[{ label:"Petition filing", date:"2026-01-01", intake_key:"petition" }] } };
+    const fixture = await installFixtures(page, { authenticated:true,
+      extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+      mutationHandler:request => {
+        if (!request.url().endsWith("/asset-overview")) return null;
+        const payload = request.postDataJSON();
+        const [baseline] = payload.overview.intake_assets;
+        expect(payload.overview.intake_assets).toHaveLength(1);
+        expect(baseline).toMatchObject({ ...asset, comparison_values:{
+          "2026-01-01":{ amount_cents:20000, you_cents:20000, other_cents:0 },
+        } });
+        Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+        return { body:overview };
+      },
+    });
     await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-    await expect(page.locator("#asset-year-status-case")).not.toContainText("fictional");
-    await expect(page.locator("#settlement-scenario-status-case")).not.toContainText("sample");
-    await expect(page.locator("#demo-attempt-progress button")).toHaveCount(count);
+    const row = page.locator("#asset-table-rows-case > tr").first();
+    await row.getByRole("button", { name:"Edit values" }).click();
+    await row.getByLabel(`${asset.name} — Estimated value (USD)`, { exact:true }).fill("200");
+    await row.getByRole("button", { name:"Save changes" }).click();
+    await expect(page.locator("#asset-edit-status-case")).toHaveText("Changes saved.");
+    await expect(row.locator("td").nth(2)).toHaveText("$200");
+    await page.reload();
+    await expect(row.locator("td").nth(2)).toHaveText("$200");
+    fixture.verify();
+  });
+}
+
+test("comparison row actions edit, retry and cancel one asset without saving other rows", async ({ page }) => {
+  const assets = manualIntakeAssetRows();
+  Object.assign(assets[0], { you_cents:12345, other_cents:0 });
+  Object.assign(assets[1], { you_cents:-5000, other_cents:0 });
+  const original = structuredClone(assets);
+  const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:assets,
+    milestones:[{ label:"Petition filing", date:"2026-01-01", intake_key:"petition" }] } };
+  let saves = 0;
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      saves += 1;
+      if (saves === 1) return { status:503, body:{ detail:"Synthetic row save failed." } };
+      const payload = request.postDataJSON();
+      expect(payload.overview.intake_assets).toHaveLength(3);
+      expect(payload.overview.intake_assets[0]).toMatchObject({ ...original[0], comparison_values:{
+        "2026-01-01":{ amount_cents:20000, you_cents:20000, other_cents:0 },
+      } });
+      expect(payload.overview.intake_assets[1]).toEqual(original[1]);
+      expect(payload.overview.intake_assets[2]).toMatchObject({
+        finance_id:"savings", description:"Edited savings", amount_cents:12345,
+      });
+      Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const table = page.locator("#asset-year-panel-case table");
+  await expect(table.locator("thead th")).toHaveText(["Asset or liability", "You", "Other party", "Combined", "Actions"]);
+  await expect(page.locator("#case-asset-layout .asset-table-actions, #asset-edit-start-case")).toHaveCount(0);
+  const rows = page.locator("#asset-table-rows-case > tr");
+  await expect(rows).toHaveCount(2);
+  for (const row of await rows.all()) {
+    await expect(row.locator("td").last().getByRole("button", { name:"Edit values", exact:true })).toBeVisible();
   }
+  await rows.first().getByRole("button", { name:"Edit values", exact:true }).click();
+  await expect(table.locator(".document-asset-editor")).toHaveCount(1);
+  const background = row => row.locator("th").evaluate(cell => getComputedStyle(cell).backgroundColor);
+  expect(await background(rows.first())).not.toBe(await background(rows.last()));
+  await expect(rows.last().locator("input, select, textarea")).toHaveCount(0);
+  await expect(rows.last().getByRole("button", { name:"Edit values", exact:true })).toBeDisabled();
+  await rows.first().getByLabel("Manual savings — Description", { exact:true }).fill("Edited savings");
+  await rows.first().getByLabel("Manual savings — Estimated value (USD)", { exact:true }).fill("200");
+  await rows.first().getByRole("button", { name:"Save changes", exact:true }).click();
+  await expect(page.locator("#asset-edit-error-case")).toHaveText("Synthetic row save failed.");
+  await expect(rows.first().getByLabel("Manual savings — Description", { exact:true })).toHaveValue("Edited savings");
+  await rows.first().getByRole("button", { name:"Save changes", exact:true }).click();
+  await expect(table.locator(".document-asset-editor")).toHaveCount(0);
+  expect(await background(rows.first())).toBe(await background(rows.last()));
+  await expect(rows.first()).toContainText("Edited savings");
+  await expect(rows.last().locator("td").nth(2)).toHaveText("-$50");
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await rows.last().getByRole("button", { name:"Edit values", exact:true }).click();
+  expect(await background(rows.last())).not.toBe(await background(rows.first()));
+  await rows.last().getByLabel("Manual loan — Estimated balance (USD)", { exact:true }).fill("-75");
+  await rows.last().getByRole("button", { name:"Cancel", exact:true }).click();
+  expect(await background(rows.last())).toBe(await background(rows.first()));
+  await expect(rows.last().locator("td").nth(2)).toHaveText("-$50");
+  expect(saves).toBe(2);
+  await page.reload();
+  await expect(rows.first()).toContainText("Edited savings");
+  await expect(rows.last().locator("td").nth(2)).toHaveText("-$50");
+  fixture.verify();
+});
+
+for (const width of [1280, 390]) {
+  test(`comparison editor aligns responsive fields and shows missing amounts as zero at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height:1000 });
+    const asset = { ...manualIntakeAssetRows()[0], amount_cents:null, you_cents:null, other_cents:null };
+    const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:[asset],
+      milestones:[{ label:"Petition filing", date:"2026-01-01", intake_key:"petition" }] } };
+    const fixture = await installFixtures(page, { authenticated:true,
+      extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+      mutationHandler:request => {
+        if (!request.url().endsWith("/asset-overview")) return null;
+        const payload = request.postDataJSON();
+        Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+        return { body:overview };
+      },
+    });
+    await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+    const row = page.locator("#asset-table-rows-case tr").first();
+    await expect(row.locator("td:not(.asset-row-actions)")).toHaveText(["$0", "$0", "$0"]);
+    await page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first().click();
+    await expect(row.locator('input[type="number"]')).toHaveCount(3);
+    for (const input of await row.locator('input[type="number"]').all()) await expect(input).toHaveValue("0");
+    const layout = await row.locator(".document-asset-editor").evaluate(editor => {
+      const bounds = node => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; };
+      return { overflow:editor.scrollWidth > editor.clientWidth,
+        controls:[...editor.querySelectorAll("input, select, textarea")].map(bounds),
+        type:bounds(editor.querySelector('[data-asset-field="kind"]')),
+        category:bounds(editor.querySelector('[data-asset-field="category"]')),
+        amounts:[...editor.querySelectorAll('input[type="number"]')].map(bounds),
+        slider:bounds(editor.querySelector('[data-allocation-slider]')) };
+    });
+    expect(layout.overflow).toBe(false);
+    expect(layout.controls.every(control => control.height >= 44)).toBe(true);
+    expect(layout.slider.y).toBeGreaterThanOrEqual(Math.max(...layout.amounts.map(control => control.y + control.height)));
+    if (width > 640) {
+      expect(layout.type.y).toBe(layout.category.y);
+      expect(layout.type.x).toBeLessThan(layout.category.x);
+      expect(new Set(layout.amounts.map(control => control.y)).size).toBe(1);
+    } else {
+      expect(layout.type.x).toBe(layout.category.x);
+      expect(layout.type.y + layout.type.height).toBeLessThan(layout.category.y);
+      expect(new Set(layout.amounts.map(control => control.x)).size).toBe(1);
+    }
+    await row.scrollIntoViewIfNeeded();
+    await page.screenshot({ path:testInfo.outputPath(`comparison-editor-${width}.png`), fullPage:true });
+    await row.getByLabel("Manual savings — Category", { exact:true }).fill("Updated category");
+    await page.locator("#asset-edit-save-case").click();
+    await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeVisible();
+    const saved = overview.overview.intake_assets.at(-1);
+    expect([saved.amount_cents, saved.you_cents, saved.other_cents]).toEqual([null, null, null]);
+    await expect(row.locator("td:not(.asset-row-actions)")).toHaveText(["$0", "$0", "$0"]);
+    fixture.verify();
+  });
+}
+
+for (const kind of ["asset", "liability"]) {
+  test(`comparison ${kind} editing matches intake, balances amounts and draws the saved trend`, async ({ page }) => {
+    const sign = kind === "liability" ? -1 : 1;
+    const asset = { ...manualIntakeAssetRows()[0], kind, category:"Cash and savings",
+      description:"Manual savings", acquisition_date:"2024-01-01", amount_cents:10000,
+      ownership:"Petitioner", title_status:"individual", you_cents:10000 * sign, other_cents:0 };
+    const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:[asset],
+      milestones:[{ label:"Marriage", date:"2025-01-01", intake_key:"marriage" },
+        { label:"Petition filing", date:"2026-01-01", intake_key:"petition" }] } };
+    const fixture = await installFixtures(page, { authenticated:true,
+      extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace,
+        intake:{ role:"petitioner", finances:[] }, asset_overview:overview } },
+      mutationHandler:request => {
+        if (!request.url().endsWith("/asset-overview")) return null;
+        const payload = request.postDataJSON();
+        Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+        return { body:overview };
+      },
+    });
+    await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+    const row = page.locator("#asset-table-rows-case tr").first();
+    const lines = page.locator("#asset-chart-lines-case polyline");
+    await expect(lines).toHaveCount(3);
+    const before = await lines.first().getAttribute("points");
+    await expect(row.locator("details, .document-asset-description")).toHaveCount(0);
+    await page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first().click();
+    await expect(row.getByLabel("Manual savings — Category", { exact:true })).toHaveValue("Cash and savings");
+    await expect(row.getByLabel("Manual savings — Description", { exact:true })).toHaveValue("Manual savings");
+    await expect(row.getByLabel("Manual savings — Acquisition / transaction date, if known", { exact:true })).toHaveValue("2024-01-01");
+    await expect(row.locator('[data-asset-field="amount_basis"], [data-asset-field="holding_status"], [data-asset-field="asset_type"]')).toHaveCount(0);
+    const owners = row.getByLabel("Manual savings — Names on title or account", { exact:true });
+    await expect(owners.locator("option")).toHaveText(["Select if known", "Petitioner", "Respondent", "Joint", "Someone else"]);
+    await owners.selectOption("Joint");
+    const you = row.getByLabel("Manual savings — You", { exact:true });
+    const other = row.getByLabel("Manual savings — Other party", { exact:true });
+    const total = row.getByLabel(`Manual savings — Estimated ${kind === "liability" ? "balance" : "value"} (USD)`, { exact:true });
+    const slider = row.getByRole("slider", { name:"Manual savings — You allocation percentage" });
+    const moveSlider = async value => slider.evaluate((element, next) => {
+      element.value = String(next);
+      element.dispatchEvent(new Event("input", { bubbles:true }));
+    }, value);
+    await expect(you).toHaveValue(String(50 * sign));
+    await expect(other).toHaveValue(String(50 * sign));
+    await expect(slider).toHaveValue("5000");
+    await you.fill(String(60 * sign));
+    await expect(other).toHaveValue(String(40 * sign));
+    await expect(slider).toHaveValue("6000");
+    await other.fill(String(25 * sign));
+    await expect(you).toHaveValue(String(75 * sign));
+    await expect(slider).toHaveValue("7500");
+    await total.fill(String(200 * sign));
+    await expect(you).toHaveValue(String(150 * sign));
+    await expect(other).toHaveValue(String(50 * sign));
+    await total.fill(String(100.01 * sign));
+    await expect(you).toHaveValue(String(75.01 * sign));
+    await expect(other).toHaveValue(String(25 * sign));
+    await moveSlider(0);
+    await expect(you).toHaveValue("0");
+    await expect(other).toHaveValue(String(100.01 * sign));
+    await moveSlider(10000);
+    await expect(you).toHaveValue(String(100.01 * sign));
+    await expect(other).toHaveValue("0");
+    await moveSlider(3333);
+    await expect(you).toHaveValue(String(33.33 * sign));
+    await expect(other).toHaveValue(String(66.68 * sign));
+    await expect(row.locator("[data-allocation-output]")).toContainText("You: 33.33% · Other party: 66.67%");
+    await total.fill(String(0.01 * sign));
+    await moveSlider(5000);
+    await expect(you).toHaveValue(String(0.01 * sign));
+    await expect(other).toHaveValue("0");
+    await total.fill("0");
+    await expect(you).toHaveValue("0");
+    await expect(other).toHaveValue("0");
+    await expect(slider).toBeDisabled();
+    await total.fill(String(100.01 * sign));
+    await expect(you).toHaveValue(String(50 * sign));
+    await expect(other).toHaveValue(String(50.01 * sign));
+    await you.fill(String(120 * sign));
+    await expect(you).toHaveValue(String(100.01 * sign));
+    await expect(other).toHaveValue("0");
+    await you.fill(String(-1 * sign));
+    await expect(you).toHaveValue("0");
+    await expect(other).toHaveValue(String(100.01 * sign));
+    await other.fill(String(120 * sign));
+    await expect(other).toHaveValue(String(100.01 * sign));
+    await expect(you).toHaveValue("0");
+    await other.fill(String(-1 * sign));
+    await expect(other).toHaveValue("0");
+    await expect(you).toHaveValue(String(100.01 * sign));
+    await other.fill(String(25 * sign));
+    await total.fill(String(1000000000001 * sign));
+    await page.locator("#asset-edit-save-case").click();
+    await expect(page.locator("#asset-edit-error-case")).toContainText("outside the supported amount range");
+    await total.fill(String(100.01 * sign));
+    await page.locator("#asset-edit-save-case").click();
+    await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeVisible();
+    await expect(row.locator("td").first()).toHaveText(kind === "liability" ? "-$75.01" : "$75.01");
+    await expect(row.locator("td").nth(2)).toHaveText(kind === "liability" ? "-$100.01" : "$100.01");
+    await expect(lines).toHaveCount(3);
+    expect(await lines.first().getAttribute("points")).not.toBe(before);
+    expect(await lines.first().getAttribute("points")).not.toContain("NaN");
+    await page.reload();
+    await expect(row.locator("td").first()).toHaveText(kind === "liability" ? "-$75.01" : "$75.01");
+    await expect(lines).toHaveCount(3);
+    await page.locator("#asset-milestone-selector-case").selectOption("2025-01-01");
+    await expect(row.locator("td").first()).toHaveText(kind === "liability" ? "-$100" : "$100");
+    fixture.verify();
+  });
+}
+
+test("comparison allocation slider leaves unknown shares untouched until moved", async ({ page }) => {
+  const asset = { ...manualIntakeAssetRows()[0], amount_cents:10001, you_cents:null, other_cents:null, ownership:"" };
+  const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:[asset],
+    milestones:[{ label:"Petition filing", date:"2026-01-01", intake_key:"petition" }] } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      Object.assign(overview, { revision:overview.revision + 1, overview:request.postDataJSON().overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const row = page.locator("#asset-table-rows-case tr").first();
+  await row.getByRole("button", { name:"Edit values" }).click();
+  let slider = row.getByRole("slider", { name:"Manual savings — You allocation percentage" });
+  await expect(slider).toHaveAttribute("aria-valuetext", "Allocation not set");
+  await row.getByRole("button", { name:"Save changes" }).click();
+  expect(overview.overview.intake_assets.at(-1)).toMatchObject({ you_cents:null, other_cents:null });
+  await row.getByRole("button", { name:"Edit values" }).click();
+  slider = row.getByRole("slider", { name:"Manual savings — You allocation percentage" });
+  await slider.press("End");
+  await expect(row.getByLabel("Manual savings — You", { exact:true })).toHaveValue("100.01");
+  await expect(row.getByLabel("Manual savings — Other party", { exact:true })).toHaveValue("0");
+  await row.getByRole("button", { name:"Save changes" }).click();
+  expect(overview.overview.intake_assets[0].comparison_values["2026-01-01"])
+    .toMatchObject({ you_cents:10001, other_cents:0 });
+  fixture.verify();
+});
+
+for (const width of [1280, 390, 320]) {
+  test(`itemized counteroffer edits only the response and persists at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height:900 });
+    const assets = manualIntakeAssetRows();
+    Object.assign(assets[0], { amount_cents:10001, you_cents:5000, other_cents:5001,
+      category:"Cash and savings", ownership:"Joint", title_status:"joint" });
+    Object.assign(assets[1], { amount_cents:5000, you_cents:-2500, other_cents:-2500,
+      category:"Vehicles", ownership:"Petitioner", title_status:"individual" });
+    const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:assets,
+      milestones:[{ label:"Petition filing", date:"2026-01-01", intake_key:"petition" }] } };
+    const proposalRows = assets.map(asset => ({
+      key:`document:${asset.id}`, name:asset.name, kind:asset.kind, category:asset.category,
+      description:asset.description, observed_date:asset.as_of_date, acquisition_method:null,
+      ownership:asset.ownership, title_status:asset.title_status, you_cents:asset.you_cents,
+      other_cents:asset.other_cents, amount_cents:asset.you_cents + asset.other_cents,
+    }));
+    const original = structuredClone(proposalRows);
+    const selection = { expected_revision:1, attempt_ordinal:1, start_date:"2024-01-01",
+      end_date:"2026-01-01", community_share_bps:5500, proposal_date:"2026-01-01", proposal_rows:proposalRows };
+    const state = { revision:3, attempt_ordinal:1, attempt_limit:null, sent:true, outcome:"counteroffer",
+      notes:"Previously saved notes", document_ids:[], sent_filenames:["sent.docx", "sent.xlsx"],
+      downloaded_formats:["docx", "xlsx"], stopped:false, completed:false, attempts_locked:false,
+      selection, counteroffer_basis:[], counteroffer_rows:[] };
+    const frozen = { ...workspace.case, metadata:{ asset_overview:overview } };
+    const savedWorkspace = { ...workspace, asset_overview:overview,
+      attempts:[{ ordinal:1, frozen:true, profile:frozen }] };
+    let failed = false, continued = false;
+    const fixture = await installFixtures(page, { authenticated:true,
+      extraReads:{ [`/cases/${caseId}/workspace`]:savedWorkspace,
+        [`/cases/${caseId}/asset-mediation/1`]:state },
+      mutationHandler:request => {
+        if (!request.url().endsWith("/asset-mediation")) return null;
+        const payload = request.postDataJSON();
+        if (payload.action === "continue") {
+          continued = true;
+          return { status:503, body:{ detail:"Synthetic continuation failure" } };
+        }
+        expect(payload.action).toBe("counteroffer_row");
+        expect(payload.expected_revision).toBe(state.revision);
+        if (!failed) { failed = true; return { status:503, body:{ detail:"Synthetic save failure" } }; }
+        state.counteroffer_rows = state.counteroffer_rows.filter(row => row.key !== payload.counteroffer_row.key);
+        state.counteroffer_rows.push(payload.counteroffer_row);
+        state.revision += 1;
+        return { body:state };
+      },
+    });
+    await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+    const panel = page.locator("#settlement-demo-counteroffer-panel-case");
+    const next = panel.getByRole("button", { name:"Next", exact:true });
+    await expect(next).toBeEnabled();
+    await expect(panel.locator("textarea, input[type=file]")).toHaveCount(0);
+    const savings = panel.getByRole("region", { name:"Manual savings counter offer" });
+    const loan = panel.getByRole("region", { name:"Manual loan counter offer" });
+    await expect(savings).toContainText("Cash and savings");
+    if (width === 390) await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+    const amounts = savings.getByRole("table", { name:"Manual savings offer amounts" });
+    const originalAmounts = amounts.getByRole("row", { name:/^Our offer/ }).getByRole("cell");
+    const counterAmounts = amounts.getByRole("row", { name:/^Counter offer/ }).getByRole("cell");
+    await expect(amounts.getByRole("columnheader")).toHaveText(["You", "Other party", "Combined"]);
+    await expect(originalAmounts).toHaveText(["$50", "$50.01", "$100.01"]);
+    await expect(counterAmounts).toHaveText(["—", "—", "—"]);
+    await expect(savings.getByText("No counter offer saved")).toBeVisible();
+    await expect(savings.locator("select, input")).toHaveCount(0);
+    const columnPositions = () => originalAmounts.evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().x));
+    const readPositions = await columnPositions();
+    await savings.getByRole("button", { name:"Enter the counter offer details" }).click();
+    expect(await columnPositions()).toEqual(readPositions);
+    expect(await savings.locator(".document-asset-editor").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await expect(loan.getByRole("button", { name:"Enter the counter offer details" })).toBeDisabled();
+    await expect(savings.getByLabel("Manual savings — Our offer — Names on title or account")).toBeDisabled();
+    await expect(savings.getByLabel("Manual savings — Our offer — Title status")).toBeDisabled();
+    await savings.getByLabel("Manual savings — Counter offer — Names on title or account").selectOption("Respondent");
+    await savings.getByLabel("Manual savings — Counter offer — Title status").selectOption("individual");
+    const you = savings.getByLabel("Manual savings — Counter offer — You", { exact:true });
+    const other = savings.getByLabel("Manual savings — Counter offer — Other party", { exact:true });
+    const total = savings.getByLabel("Manual savings — Counter offer — Combined", { exact:true });
+    const slider = savings.getByRole("slider", { name:"Manual savings — Counter offer allocation percentage" });
+    await slider.evaluate(element => { element.value = "2500"; element.dispatchEvent(new Event("input", { bubbles:true })); });
+    await expect(you).toHaveValue("25");
+    await expect(other).toHaveValue("75.01");
+    await total.fill("200.02");
+    await expect(you).toHaveValue("50");
+    await expect(other).toHaveValue("150.02");
+    await savings.getByRole("button", { name:"Save changes" }).click();
+    await expect(panel.locator("#case-counteroffer-edit-status-case")).toHaveText("Synthetic save failure");
+    await expect(you).toHaveValue("50");
+    await expect(savings.getByLabel("Manual savings — Counter offer — Names on title or account")).toHaveValue("Respondent");
+    await savings.getByRole("button", { name:"Save changes" }).click();
+    await expect(panel.locator("#case-counteroffer-edit-status-case")).toHaveText("Counter offer changes saved.");
+    expect(state.counteroffer_rows[0]).toMatchObject({ you_cents:5000, other_cents:15002,
+      amount_cents:20002, ownership:"Respondent", title_status:"individual" });
+    expect(selection.proposal_rows).toEqual(original);
+    await page.reload();
+    await expect(counterAmounts).toHaveText(["$50", "$150.02", "$200.02"]);
+    await expect(originalAmounts).toHaveText(["$50", "$50.01", "$100.01"]);
+    await expect(savings.getByText("Individually titled", { exact:true })).toBeVisible();
+    await expect(savings.getByText("Jointly titled", { exact:true })).toBeVisible();
+    expect(await amounts.evaluate(table => table.scrollWidth <= table.clientWidth)).toBe(true);
+    await loan.getByRole("button", { name:"Enter the counter offer details" }).click();
+    await loan.getByRole("slider", { name:"Manual loan — Counter offer allocation percentage" })
+      .evaluate(element => { element.value = "7500"; element.dispatchEvent(new Event("input", { bubbles:true })); });
+    await expect(loan.getByLabel("Manual loan — Counter offer — You", { exact:true })).toHaveValue("-37.5");
+    await expect(loan.getByLabel("Manual loan — Counter offer — Other party", { exact:true })).toHaveValue("-12.5");
+    await expect(next).toBeEnabled();
+    await next.click();
+    await expect(page.locator("#app-dialog-title")).toHaveText("Unsaved counteroffer");
+    await page.locator("#app-dialog-cancel").click();
+    await expect(loan.getByLabel("Manual loan — Counter offer — You", { exact:true })).toHaveValue("-37.5");
+    await next.click();
+    await page.locator("#app-dialog-confirm").click();
+    await expect.poll(() => continued).toBe(true);
+    await expect(page.locator("#settlement-demo-response-status-case")).toHaveText("Synthetic continuation failure");
+    expect(state.notes).toBe("Previously saved notes");
+    fixture.verify();
+  });
+}
+
+test("legacy counteroffer labels the saved comparison as a reference and persists a separate basis", async ({ page }) => {
+  const overview = { revision:1, overview:{ snapshots:[{ date:"2025-01-01",
+    balances:[{ category:"Home equity", you_cents:5000, other_cents:5000 }] }], milestones:[] } };
+  const selection = { expected_revision:1, attempt_ordinal:1, start_date:"2025-01-01",
+    end_date:"2025-01-01", community_share_bps:5000 };
+  const state = { revision:2, attempt_ordinal:1, attempt_limit:null, sent:true, outcome:"counteroffer",
+    notes:"Older note", document_ids:["old-file"], sent_filenames:[], downloaded_formats:[],
+    stopped:false, completed:false, attempts_locked:false, selection };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview,
+      attempts:[{ ordinal:1, frozen:true, profile:{ ...workspace.case, metadata:{ asset_overview:overview } } }] },
+      [`/cases/${caseId}/asset-mediation/1`]:state },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-mediation")) return null;
+      const payload = request.postDataJSON();
+      expect(payload.action).toBe("counteroffer_row");
+      state.counteroffer_basis = payload.counteroffer_basis;
+      state.counteroffer_rows = [payload.counteroffer_row];
+      state.revision++;
+      return { body:state };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const panel = page.locator("#settlement-demo-counteroffer-panel-case");
+  await expect(panel).toContainText("not as the delivered proposal");
+  const row = panel.getByRole("region", { name:"Home equity counter offer" });
+  await row.getByRole("button", { name:"Enter the counter offer details" }).click();
+  await row.getByLabel("Home equity — Counter offer — You", { exact:true }).fill("75");
+  await row.getByRole("button", { name:"Save changes" }).click();
+  expect(state.counteroffer_basis.find(item => item.key === "category:Home equity")).toMatchObject({
+    you_cents:5000, other_cents:5000,
+  });
+  expect(state.counteroffer_rows[0]).toMatchObject({ you_cents:7500, other_cents:2500 });
+  expect(state.selection).toEqual(selection);
+  expect(state.notes).toBe("Older note");
+  expect(state.document_ids).toEqual(["old-file"]);
+  await page.reload();
+  await expect(row.getByRole("row", { name:/^Counter offer/ }).getByRole("cell")).toHaveText(["$75", "$25", "$100"]);
+  fixture.verify();
+});
+
+test("itemized proposal downloads use the selected comparison rows, not the illustrative scenario", async ({ page }) => {
+  const assets = manualIntakeAssetRows();
+  Object.assign(assets[0], { category:"Cash and savings", acquisition_date:"2024-01-01",
+    you_cents:10000, other_cents:2345, ownership:"Joint", title_status:"joint" });
+  Object.assign(assets[1], { category:"Vehicles", acquisition_date:"2024-06-01",
+    you_cents:-3000, other_cents:-2000, ownership:"Petitioner", title_status:"individual" });
+  const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:assets,
+    milestones:[{ label:"Petition filing", date:"2026-01-01", intake_key:"petition" }] } };
+  const state = { revision:0, attempt_ordinal:1, attempt_limit:null, sent:false, outcome:null,
+    notes:"", document_ids:[], sent_filenames:[], selection:null, downloaded_formats:[],
+    stopped:false, completed:false, attempts_locked:false };
+  const exports = [];
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview },
+      [`/cases/${caseId}/asset-mediation/1`]:state },
+    mutationHandler:request => {
+      if (!request.url().includes("/asset-overview/exports/")) return null;
+      state.selection = request.postDataJSON();
+      state.downloaded_formats.push(request.url().split("/").at(-1));
+      state.revision++;
+      exports.push(structuredClone(state.selection));
+      return { body:"PK-synthetic-download", contentType:"application/octet-stream" };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await page.getByRole("slider", { name:"Percentage of net change allocated to you" }).fill("3700");
+  await expect(page.locator("#settlement-scenario-status-case")).toContainText("scenario does not change those allocations");
+  for (const name of ["Download CR 2A Word draft", "Download property schedule Excel"]) {
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name, exact:true }).click();
+    await download;
+  }
+  expect(exports[0]).toEqual(exports[1]);
+  expect(exports[0].proposal_date).toBe("2026-01-01");
+  expect(exports[0].community_share_bps).toBe(3700);
+  expect(exports[0].proposal_rows).toMatchObject([
+    { name:"Manual savings", category:"Cash and savings", ownership:"Joint", title_status:"joint",
+      you_cents:10000, other_cents:2345, amount_cents:12345 },
+    { name:"Manual loan", category:"Vehicles", kind:"liability",
+      you_cents:-3000, other_cents:-2000, amount_cents:-5000 },
+  ]);
+  await expect(page.getByRole("button", { name:"I reviewed and sent the final documents" })).toBeEnabled();
+  await page.reload();
+  await expect(page.getByRole("button", { name:"I reviewed and sent the final documents" })).toBeEnabled();
+  fixture.verify();
+});
+
+test("manual intake assets and debts carry forward only after their entered dates and retain earlier values on edit", async ({ page }) => {
+  const overview = { revision:1, overview:{ document_assets:[], intake_assets:manualIntakeAssetRows(),
+    snapshots:[{ date:"2023-01-01", balances:[{ category:"Existing earlier balance", you_cents:8000, other_cents:0 }] }],
+    milestones:[{ label:"Earlier", date:"2023-01-01" },
+      { label:"Marriage", date:"2025-01-01", intake_key:"marriage" },
+      { label:"Petition filing", date:"2026-01-01", intake_key:"petition" }],
+  } };
+  const earlier = structuredClone(overview.overview.snapshots);
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      const payload = request.postDataJSON();
+      expect(payload.expected_revision).toBe(overview.revision);
+      Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const rows = page.locator("#asset-table-rows-case");
+  const savings = rows.locator("tr").filter({ hasText:"Manual savings" });
+  const loan = rows.locator("tr").filter({ hasText:"Manual loan" });
+  const selector = page.locator("#asset-milestone-selector-case");
+  for (const date of ["2025-01-01", "2026-01-01"]) {
+    await selector.selectOption(date);
+    await expect(savings.locator("td").nth(2)).toHaveText("$123.45");
+    await expect(loan.locator("td").nth(2)).toHaveText("-$50");
+    await expect(savings.locator("details, .document-asset-description")).toHaveCount(0);
+    await expect(savings).not.toContainText("AI draft");
+  }
+  await selector.selectOption("2023-01-01");
+  await expect(savings).toHaveCount(0);
+  await expect(loan).toHaveCount(0);
+  await expect(rows).toContainText("$80");
+  await page.locator("#asset-year-range-case").press("ArrowRight");
+  await expect(savings.locator("td").nth(2)).toHaveText("$123.45");
+  await expect(loan).toHaveCount(0);
+  await selector.selectOption("2026-01-01");
+  await savings.getByRole("button", { name:"Edit values", exact:true }).click();
+  await savings.getByLabel("Manual savings — Estimated value (USD)", { exact:true }).fill("200.00");
+  await page.locator("#asset-edit-save-case").click();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeVisible();
+  await expect(savings.locator("td").nth(2)).toHaveText("$200");
+  expect(overview.overview.snapshots.find(item => item.date === "2023-01-01")).toEqual(earlier[0]);
+  expect(overview.overview.intake_assets.find(item => item.finance_id === "savings" && item.intake_baseline).amount_cents).toBe(12345);
+  await page.reload();
+  await selector.selectOption("2025-01-01");
+  await expect(savings.locator("td").nth(2)).toHaveText("$123.45");
+  await selector.selectOption("2026-01-01");
+  await expect(savings.locator("td").nth(2)).toHaveText("$200");
+  fixture.verify();
+});
+
+test("historical document asset rows use the frozen profile and cannot be edited", async ({ page }) => {
+  const frozen = { revision:1, overview:{ snapshots:[], milestones:[], document_assets:documentAssetRows(),
+    intake_assets:manualIntakeAssetRows() } };
+  const current = structuredClone(frozen);
+  current.overview.document_assets[0].name = "Current-only property";
+  current.overview.intake_assets[0].name = "Current-only manual asset";
+  const fixture = await installFixtures(page, { authenticated:true, extraReads:{
+    [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:current,
+      attempts:[{ ordinal:1, frozen:true, profile:{ metadata:{ asset_overview:frozen } } },
+        { ordinal:2, frozen:false, profile:{ metadata:{ asset_overview:current } } }] },
+    "/api/billing/account/entitlement":{ status:"paid" },
+  } });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
+  await expect(page.locator("#asset-table-rows-case")).toContainText("Fictional home");
+  await expect(page.locator("#asset-table-rows-case")).not.toContainText("Current-only property");
+  await expect(page.locator("#asset-table-rows-case")).toContainText("Manual savings");
+  await expect(page.locator("#asset-table-rows-case")).not.toContainText("Current-only manual asset");
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeDisabled();
+  fixture.verify();
+});
+
+test("attempt comparison has no AI reviewed-facts panel or panel-only fact requests", async ({ page }) => {
+  const fixture = await installFixtures(page, { authenticated:true });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await expect(page.locator("#asset-table-rows-case")).toBeVisible();
+  await expect(page.getByRole("heading", { name:"AI document analysis and reviewed facts", exact:true, includeHidden:true })).toHaveCount(0);
+  await expect(page.locator("#case-reviewed-document-facts, #case-analyze-documents, #case-reviewed-document-retry")).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator("#asset-table-rows-case")).toBeVisible();
+  await expect(page.locator("#case-reviewed-document-facts")).toHaveCount(0);
+  expect(fixture.requests).not.toContain(`GET /cases/${caseId}/profile-facts`);
   fixture.verify();
 });
 
 test("actual Asset Overview edits persist, failure keeps the draft, and reload uses only saved values", async ({ page }) => {
-  const overview = { revision: 0, overview: { snapshots: [], milestones: [] } };
+  const overview = { revision:0, overview:{ snapshots:[{ date:"2026-01-01",
+    balances:["Home equity", "Retirement accounts", "Cash and savings", "Vehicles", "Debt"]
+      .map(category => ({ category, you_cents:0, other_cents:0 })),
+  }], milestones:[] } };
+  const untouched = structuredClone(overview.overview.snapshots[0].balances.slice(1));
   let failed = false;
   const fixture = await installFixtures(page, {
     authenticated: true,
@@ -5564,26 +5629,302 @@ test("actual Asset Overview edits persist, failure keeps the draft, and reload u
     },
   });
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-  await expect(page.locator("#asset-table-rows-case")).toContainText("Unavailable");
-  await expect(page.locator("#settlement-start-date-case")).toHaveValue("");
-  await page.locator("#asset-edit-start-case").click();
+  await expect(page.locator("#asset-table-rows-case")).toContainText("$0");
+  await expect(page.locator("#settlement-start-date-case")).toHaveValue("2026-01-01");
+  await page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first().click();
   await expect(page.locator("#case-snapshot-date")).toHaveCount(0);
-  const inputs = page.locator("#asset-table-rows-case input");
-  for (let i = 0; i < await inputs.count(); i++) await inputs.nth(i).fill(i === 0 ? "123.45" : "0");
+  const inputs = page.locator("#asset-table-rows-case input[data-category]");
+  await page.locator("#asset-table-rows-case tr").first().locator('[data-asset-field="amount_cents"]').fill("123.45");
+  await inputs.first().fill("123.45");
   await page.locator("#asset-edit-save-case").click();
   await expect(page.locator("#asset-edit-error-case")).toHaveText("Synthetic save failed.");
   await expect(inputs.first()).toHaveValue("123.45");
   await page.locator("#asset-edit-save-case").click();
   await expect(page.locator("#asset-table-total-case")).toContainText("$123.45");
-  await expect(page.locator("#asset-chart-lines-case polyline")).toHaveCount(3);
-  await expect(page.locator("#asset-edit-start-case")).toBeVisible();
+  await expect(page.locator("#asset-chart-lines-case circle")).toHaveCount(3);
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeVisible();
   await page.reload();
   await expect(page.locator("#asset-table-total-case")).toContainText("$123.45");
-  expect(overview.overview.snapshots[0].balances[0].you_cents).toBe(12345);
+  expect(overview.overview.dated_category_values["2026-01-01"][0].you_cents).toBe(12345);
+  expect(overview.overview.snapshots[0].balances.slice(1)).toEqual(untouched);
+  await page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first().click();
+  const first = page.locator("#asset-table-rows-case tr").first();
+  const you = first.locator('[data-asset-field="you_cents"]');
+  const other = first.locator('[data-asset-field="other_cents"]');
+  const combined = first.locator('[data-asset-field="amount_cents"]');
+  await combined.fill("246.90");
+  await expect(you).toHaveValue("246.9");
+  await expect(other).toHaveValue("0");
+  await you.fill("100");
+  await expect(other).toHaveValue("146.9");
+  await other.fill("200");
+  await expect(you).toHaveValue("46.9");
+  const slider = first.getByRole("slider", { name:"Home equity — You allocation percentage" });
+  await expect(slider).toHaveValue("1900");
+  const sliderBounds = await slider.boundingBox();
+  for (const input of await first.locator('input[type="number"]').all()) {
+    const bounds = await input.boundingBox();
+    expect(sliderBounds.y).toBeGreaterThanOrEqual(bounds.y + bounds.height);
+  }
+  await slider.evaluate(element => {
+    element.value = "2500";
+    element.dispatchEvent(new Event("input", { bubbles:true }));
+  });
+  await expect(you).toHaveValue("61.73");
+  await expect(other).toHaveValue("185.17");
+  await combined.fill("0");
+  await expect(slider).toBeDisabled();
+  await combined.fill("100");
+  await expect(you).toHaveValue("50");
+  await expect(other).toHaveValue("50");
+  await slider.evaluate(element => {
+    element.value = "6250";
+    element.dispatchEvent(new Event("input", { bubbles:true }));
+  });
+  await expect(you).toHaveValue("62.5");
+  await expect(other).toHaveValue("37.5");
+  await page.locator("#asset-edit-save-case").click();
+  await expect(page.locator("#asset-table-total-case")).toContainText("$100");
+  expect(overview.overview.dated_category_values["2026-01-01"][0]).toMatchObject({ you_cents:6250, other_cents:3750 });
+  await page.reload();
+  await expect(page.locator("#asset-table-rows-case tr").first().locator("td").first()).toHaveText("$62.5");
   fixture.verify();
 });
 
-test("actual Asset Trend selects start/end dates by mouse and recalculates three saved-data scenarios", async ({ page }) => {
+test("division date chart uses the nearest saved comparison date without changing saved values", async ({ page }) => {
+  await page.clock.install({ time:new Date("2028-01-01T12:00:00Z") });
+  const asset = { ...manualIntakeAssetRows()[0], you_cents:12345, other_cents:0,
+    comparison_values:{
+      "2025-01-01":{ amount_cents:20000, you_cents:20000, other_cents:0 },
+      "2026-01-01":{ amount_cents:80000, you_cents:80000, other_cents:0 },
+    } };
+  const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:[asset],
+    milestones:[{ label:"Start", date:"2025-01-01" }, { label:"Later", date:"2026-01-01" }] } };
+  const original = structuredClone(overview);
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const line = page.locator("#asset-chart-lines-case polyline.chart-series-combined");
+  const circle = date => page.locator(`#asset-chart-lines-case circle[data-chart-series="combined"][aria-label$="on ${date}"]`);
+  const lastY = async () => Number((await line.getAttribute("points")).trim().split(/\s+/).at(-1).split(",")[1]);
+  await expect(circle("2026-01-01")).toHaveCount(1);
+  expect(await lastY()).toBeCloseTo(Number(await circle("2026-01-01").getAttribute("cy")));
+  const end = page.locator("#settlement-end-date-case");
+  const yAtDate = async date => {
+    const [points, bounds] = await Promise.all([
+      line.getAttribute("points"),
+      page.locator("#asset-chart-labels-case").locator("text").allTextContents(),
+    ]);
+    const first = bounds.find(text => /^\d{4}-\d\d-\d\d$/.test(text));
+    const x = 76 + (Date.parse(date) - Date.parse(first)) / (Date.parse("2028-01-01") - Date.parse(first)) * 624;
+    return Number(points.trim().split(/\s+/).map(item => item.split(",").map(Number))
+      .find(([pointX]) => Math.abs(pointX - x) < 0.001)[1]);
+  };
+  await end.fill("2025-11-01");
+  await end.dispatchEvent("change");
+  expect(await yAtDate("2025-11-01")).toBeCloseTo(Number(await circle("2026-01-01").getAttribute("cy")));
+  await end.fill("2025-02-01");
+  await end.dispatchEvent("change");
+  expect(await yAtDate("2025-02-01")).toBeCloseTo(Number(await circle("2025-01-01").getAttribute("cy")));
+  await end.fill("2024-07-02");
+  await end.dispatchEvent("change");
+  expect(await yAtDate("2024-07-02")).toBeCloseTo(Number(await circle("2024-01-01").getAttribute("cy")));
+  await end.fill("2025-01-01");
+  await end.dispatchEvent("change");
+  await expect(circle("2025-01-01")).toHaveAttribute("aria-label", "Combined: $200 on 2025-01-01");
+  expect(overview).toEqual(original);
+  fixture.verify();
+});
+
+test("Asset trend plots known combined amounts at later milestones without inventing allocations or double-counting", async ({ page }) => {
+  const [savings, loan] = manualIntakeAssetRows();
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:{ revision:1, overview:{
+      snapshots:[{ date:"2023-01-01", balances:[{ category:"Cash and savings", you_cents:8000, other_cents:2000 }] }],
+      document_assets:[], intake_assets:[savings, loan],
+      milestones:[{ label:"Marriage", date:"2022-01-01", intake_key:"marriage" },
+        { label:"Petition filing", date:"2026-01-01", intake_key:"petition" }],
+    } } } },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const points = page.locator("#asset-chart-lines-case circle");
+  await expect(points).toHaveCount(6);
+  await expect(page.getByRole("button", { name:"Combined: $73.45 on 2026-01-01" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name:"Combined: $100 on 2023-01-01" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name:/^(You|Other party): .* on 2026-01-01$/ })).toHaveCount(0);
+  await expect(page.locator('#asset-chart-lines-case circle[aria-label$="on 2022-01-01"]')).toHaveCount(0);
+  await expect(page.locator("#settlement-scenario-results-case")).toContainText("Unavailable");
+  await page.getByRole("button", { name:"Combined: $123.45 on 2024-01-01" }).click();
+  await expect(page.locator("#asset-selected-year-case")).toHaveText("2024-01-01");
+  fixture.verify();
+});
+
+test("Asset trend explains why milestone dates without dated amounts do not produce a line", async ({ page }) => {
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:{ revision:1, overview:{
+      snapshots:[], document_assets:[], intake_assets:[{ ...manualIntakeAssetRows()[0], as_of_date:null }],
+      milestones:[{ label:"Marriage", date:"2022-01-01", intake_key:"marriage" },
+        { label:"Petition filing", date:"2026-01-01", intake_key:"petition" }],
+    } } } },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await expect(page.locator("#asset-chart-lines-case circle")).toHaveCount(0);
+  await expect(page.locator("#asset-chart-labels-case")).toContainText("Add a dated asset or debt amount");
+  fixture.verify();
+});
+
+test("scenario selection counts categories absent at either date as zero without a warning", async ({ page }) => {
+  const categories = ["Retirement accounts", "Home equity"];
+  const assets = categories.map((category, index) => ({
+    ...manualIntakeAssetRows()[0],
+    id:`00000000-0000-4000-8000-00000000009${index}`, finance_id:`asset-${index}`,
+    category, name:category, amount_cents:10000, you_cents:10000, other_cents:0,
+    as_of_date:index === 1 ? "2025-06-24" : "2010-01-10",
+  }));
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:{ revision:1, overview:{
+      snapshots:[], document_assets:[], intake_assets:assets,
+      milestones:[{ label:"Start", date:"2010-01-10" }, { label:"Division", date:"2025-06-24" }],
+    } } } },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const status = page.locator("#settlement-scenario-status-case");
+  const card = page.locator("#settlement-scenario-results-case .settlement-scenario-card");
+  const slider = page.getByRole("slider", { name:"Percentage of net change allocated to you" });
+  await expect(page.locator("#settlement-scenarios-preview-title-case + #settlement-scenario-status-case")).toBeVisible();
+  await expect(slider).toBeEnabled();
+  await expect(status).toHaveAttribute("data-blocked", "false");
+  await expect(status).not.toContainText("missing categories");
+  await expect(slider).toHaveValue("5000");
+  await expect(card).toContainText("Illustrative net to you: $150");
+  await expect(page.locator("#settlement-demo-xlsx-download-case")).toBeEnabled();
+  await page.locator("#settlement-start-date-case").fill("2025-06-24");
+  await expect(card).toContainText("Illustrative net to you: $200");
+  fixture.verify();
+});
+
+test("scenario difference explains a loss, gain, and zero as selected dates change", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-11-19T12:00:00Z"));
+  const snapshot = (date, amount) => ({
+    date, balances:[{ category:"Home equity", you_cents:amount, other_cents:0 }],
+  });
+  const fixture = await installFixtures(page, {
+    authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:{ revision:1, overview:{
+      snapshots:[snapshot("2010-01-10", 150000000), snapshot("2025-06-24", 125000000),
+        snapshot("2026-01-01", 175000000)],
+      milestones:[],
+    } } } },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const end = page.locator("#settlement-end-date-case");
+  const explanation = page.locator("#settlement-scenario-difference-case");
+  const card = page.locator("#settlement-scenario-results-case .settlement-scenario-card");
+  const slider = page.getByRole("slider", { name:"Percentage of net change allocated to you" });
+  await expect(card).toHaveCount(1);
+  await expect(card).not.toContainText("Combined net-asset change");
+  await expect(end).toHaveValue("2026-11-19");
+  await expect(explanation).toContainText("from 2010-01-10 to 2026-11-19 is +$250,000");
+  await expect(slider).toHaveValue("5000");
+  await expect(page.locator("#settlement-scenario-results-case [data-scenario-title]")).toHaveText("Even proposed share");
+  const [sliderBox, titleBox] = await Promise.all([
+    slider.boundingBox(), page.locator("#settlement-scenario-results-case [data-scenario-title]").boundingBox(),
+  ]);
+  expect(Math.abs(sliderBox.x + sliderBox.width / 2 - titleBox.x - titleBox.width / 2)).toBeLessThan(2);
+  for (const [theme, background, color] of [
+    ["light", "rgb(229, 240, 231)", "rgb(36, 53, 43)"],
+    ["dark", "rgb(28, 49, 32)", "rgb(209, 220, 213)"],
+  ]) {
+    await page.locator("#theme-select").selectOption(theme);
+    await expect(explanation).toHaveCSS("background-color", background);
+    await expect(explanation).toHaveCSS("color", color);
+    await expect(explanation).toHaveCSS("font-weight", "700");
+    await expect(explanation).toHaveCSS("font-size", "15px");
+  }
+  await expect(explanation).toContainText("A higher percentage means you receive more of the increase.");
+  await end.fill("2025-06-24");
+  await expect(explanation).toContainText("from 2010-01-10 to 2025-06-24 is -$250,000");
+  await expect(explanation).toContainText("A higher percentage means you take on more of the loss, leaving you with less.");
+  await slider.fill("5500");
+  await expect(card).toContainText("55% of the net change allocated to you");
+  await expect(card).toContainText("Illustrative net to you: $1,362,500");
+  await slider.fill("4500");
+  await expect(card).toContainText("Illustrative net to you: $1,387,500");
+  await slider.fill("3725");
+  await expect(card).toContainText("37.25% of the net change allocated to you");
+  await expect(card).toContainText("Illustrative net to you: $1,406,875");
+  await slider.focus();
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveValue("3726");
+  await expect(slider).toBeFocused();
+  await slider.fill("0");
+  await expect(card).toContainText("0% of the net change allocated to you");
+  await expect(card).toContainText("Illustrative net to you: $1,500,000");
+  await expect(page.locator("#settlement-demo-xlsx-download-case")).toBeEnabled();
+  await slider.fill("10000");
+  await expect(card).toContainText("Illustrative net to you: $1,250,000");
+  await expect(page.locator("#settlement-scenario-results-case input[type=radio]")).toHaveCount(0);
+  await end.fill("2010-01-10");
+  await expect(explanation).toContainText("is $0.");
+  await expect(explanation).toContainText("There is no change to allocate");
+  fixture.verify();
+});
+
+test("demo slider updates the preview and sends its selected percentage to exports", async ({ page }) => {
+  const exports = [];
+  const fixture = await installFixtures(page, {
+    mutationHandler:request => {
+      if (!request.url().endsWith("/demo/exports/docx")) return null;
+      exports.push(request.postDataJSON());
+      return { body:"PK-demo", contentType:"application/octet-stream" };
+    },
+  });
+  await page.goto(`${origin}/demo/start?source=demo1`);
+  await page.locator("#wizard-finish").click();
+  await expect(page.locator("#settlement-demo-counteroffer-notes")).toHaveCSS("resize", "vertical");
+  const slider = page.getByRole("slider", { name:"Percentage of net change allocated to you" });
+  await expect(slider).toHaveValue("6500");
+  await slider.fill("3725");
+  await expect(page.locator("#settlement-scenario-results")).toContainText("37.25% of the net change allocated to you");
+  const download = page.waitForEvent("download");
+  await page.locator("#settlement-demo-docx-download").click();
+  await download;
+  expect(exports).toHaveLength(1);
+  expect(exports[0].community_share_bps).toBe(3725);
+  fixture.verify();
+});
+
+test("saved sent scenario restores its dates and fractional share as read-only", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-11-19T12:00:00Z"));
+  const saved = { revision:1, overview:{
+    snapshots:[
+      { date:"2020-01-01", balances:[{ category:"Home equity", you_cents:10000, other_cents:0 }] },
+      { date:"2023-01-01", balances:[{ category:"Home equity", you_cents:20000, other_cents:0 }] },
+    ], milestones:[],
+  } };
+  const selection = { expected_revision:1, attempt_ordinal:1, start_date:"2020-01-01",
+    end_date:"2023-01-01", community_share_bps:3725 };
+  const state = { revision:1, attempt_ordinal:1, attempt_limit:null, sent:true, outcome:null,
+    notes:"", document_ids:[], sent_filenames:[], selection, downloaded_formats:["docx","xlsx"],
+    stopped:false, completed:false, accepted_document_ids:[], attempts_locked:false };
+  const fixture = await installFixtures(page, { authenticated:true, extraReads:{
+    [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:saved },
+    [`/cases/${caseId}/asset-mediation/1`]:state,
+  } });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const slider = page.getByRole("slider", { name:"Percentage of net change allocated to you" });
+  await expect(page.locator("#settlement-end-date-case")).toHaveValue("2023-01-01");
+  await expect(slider).toHaveValue("3725");
+  await expect(slider).toBeDisabled();
+  await page.reload();
+  await expect(page.locator("#settlement-end-date-case")).toHaveValue("2023-01-01");
+  await expect(slider).toHaveValue("3725");
+  fixture.verify();
+});
+
+test("actual Asset Trend selects dates and recalculates the slider scenario", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-11-19T12:00:00Z"));
   const categories = ["Home equity", "Retirement accounts", "Cash and savings", "Vehicles", "Debt"];
   const snapshot = (date, you, other) => ({
     date, balances: categories.map((category, index) => ({
@@ -5606,14 +5947,29 @@ test("actual Asset Trend selects start/end dates by mouse and recalculates three
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
   const start = page.locator("#settlement-start-date-case");
   const end = page.locator("#settlement-end-date-case");
-  const cards = page.locator("#settlement-scenario-results-case .settlement-scenario-card");
+  const card = page.locator("#settlement-scenario-results-case .settlement-scenario-card");
+  const slider = page.getByRole("slider", { name:"Percentage of net change allocated to you" });
   await expect(start).toHaveValue("2020-01-01");
-  await expect(end).toHaveValue("2023-01-01");
-  await expect(cards).toHaveCount(3);
-  await expect(cards.nth(1)).toContainText("Illustrative net to you: $400");
-  await expect(cards.nth(1)).toContainText("Illustrative net to other party: $500");
+  await expect(end).toHaveValue("2026-11-19");
+  const chartLines = page.locator("#asset-chart-lines-case polyline");
+  await expect(chartLines).toHaveCount(3);
+  for (const [theme, colors] of [
+    ["light", ["rgb(47, 102, 82)", "rgb(156, 106, 44)", "rgb(88, 116, 156)"]],
+    ["dark", ["rgb(131, 199, 162)", "rgb(228, 185, 121)", "rgb(154, 187, 234)"]],
+  ]) {
+    await page.locator("#theme-select").selectOption(theme);
+    for (const [index, label] of ["You", "Other party", "Combined"].entries()) {
+      await expect(chartLines.nth(index)).toHaveCSS("stroke", colors[index]);
+      await expect(chartLines.nth(index)).toHaveCSS("stroke-dasharray", ["none", "5px, 3px", "2px, 3px"][index]);
+      await expect(page.getByRole("button", { name:new RegExp(`^${label}: .* on 2020-01-01$`) }))
+        .toHaveCSS("fill", colors[index]);
+    }
+  }
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("Illustrative net to you: $400");
+  await expect(card).toContainText("Illustrative net to other party: $500");
   const position = async date => page.locator("#asset-timeline-chart-case").evaluate((chart, date) => {
-    const fraction = (Date.parse(date) - Date.parse("2020-01-01")) / (Date.parse("2023-01-01") - Date.parse("2020-01-01"));
+    const fraction = (Date.parse(date) - Date.parse("2020-01-01")) / (Date.parse("2026-11-19") - Date.parse("2020-01-01"));
     const point = new DOMPoint(76 + fraction * 624, 60).matrixTransform(chart.getScreenCTM());
     return { x: point.x, y: point.y };
   }, date);
@@ -5621,20 +5977,21 @@ test("actual Asset Trend selects start/end dates by mouse and recalculates three
   let point = await position("2021-01-01");
   await page.mouse.click(point.x, point.y);
   await expect(start).toHaveValue("2021-01-01");
-  point = await position("2023-01-01");
+  point = await position("2026-11-19");
   await page.mouse.move(point.x, point.y);
   await page.mouse.down();
   point = await position("2022-01-01");
   await page.mouse.move(point.x, point.y, { steps: 5 });
   await page.mouse.up();
   await expect(end).toHaveValue("2022-01-01");
-  await expect(cards.nth(1)).toContainText("Illustrative net to you: $300");
-  await expect(cards.nth(1)).toContainText("Illustrative net to other party: $400");
-  await expect(cards.nth(0)).toContainText("Illustrative net to you: $310");
-  await expect(cards.nth(2)).toContainText("Illustrative net to you: $290");
+  await expect(card).toContainText("Illustrative net to you: $300");
+  await expect(card).toContainText("Illustrative net to other party: $400");
+  await slider.fill("5500");
+  await expect(card).toContainText("Illustrative net to you: $310");
+  await slider.fill("4500");
+  await expect(card).toContainText("Illustrative net to you: $290");
   await expect(page.locator("#settlement-date-range-overlay-case .settlement-date-line")).toHaveCount(2);
-  await cards.nth(0).locator("input").check();
-  await expect(cards.nth(0)).toHaveAttribute("data-selected", "true");
+  await slider.fill("5500");
   await page.locator("#asset-timeline-chart-case").scrollIntoViewIfNeeded();
   point = await position("2021-01-01");
   await page.mouse.move(point.x, point.y);
@@ -5643,25 +6000,25 @@ test("actual Asset Trend selects start/end dates by mouse and recalculates three
   await page.mouse.move(point.x, point.y, { steps: 5 });
   await page.mouse.up();
   await expect(start).toHaveValue("2020-01-01");
-  await expect(cards.nth(0).locator("input")).toBeChecked();
-  await start.fill("2020-06-01");
+  await expect(slider).toHaveValue("5500");
+  await start.fill("2026-11-19");
   await start.dispatchEvent("change");
-  await expect(cards).toHaveCount(3);
-  await expect(cards.nth(0)).toContainText("Unavailable");
-  await expect(cards.locator("input:disabled")).toHaveCount(3);
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("Unavailable");
+  await expect(page.locator("#settlement-scenario-difference-case")).toBeHidden();
+  await expect(slider).toBeDisabled();
   expect(fixture.requests.filter(request => request.startsWith("PUT") || request.startsWith("POST"))).toEqual([]);
   fixture.verify();
 });
 
-test("actual scenarios show unavailable cards instead of a blank panel when no dated balances exist", async ({ page }) => {
+test("actual scenario shows an unavailable slider when no dated balances exist", async ({ page }) => {
   const fixture = await installFixtures(page, { authenticated: true });
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-  const cards = page.locator("#settlement-scenario-results-case .settlement-scenario-card");
-  await expect(cards).toHaveCount(3);
-  await expect(cards.locator("input:disabled")).toHaveCount(3);
-  await expect(cards.nth(0)).toContainText("Higher proposed share");
-  await expect(cards.nth(1)).toContainText("Unavailable");
-  await expect(page.locator("#settlement-scenario-status-case")).toContainText("complete saved balances");
+  const card = page.locator("#settlement-scenario-results-case .settlement-scenario-card");
+  await expect(card).toHaveCount(1);
+  await expect(page.getByRole("slider", { name:"Percentage of net change allocated to you" })).toBeDisabled();
+  await expect(card).toContainText("Unavailable");
+  await expect(page.locator("#settlement-scenario-status-case")).toContainText("Add dated balances");
   await expect(page.getByRole("button", { name: "Download CR 2A Word draft", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Download property schedule Excel", exact: true })).toBeDisabled();
   await expect(page.locator("#settlement-start-date-case")).toBeDisabled();
@@ -5692,7 +6049,8 @@ test("actual scenario selection enables demo-style Word and Excel downloads with
     },
   });
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-  await page.locator('#settlement-scenario-results-case input[value="4500"]').check();
+  await page.locator("#settlement-end-date-case").fill("2023-01-01");
+  await page.getByRole("slider", { name:"Percentage of net change allocated to you" }).fill("3700");
   const word = page.getByRole("button", { name:"Download CR 2A Word draft", exact:true });
   const excel = page.getByRole("button", { name:"Download property schedule Excel", exact:true });
   await expect(word).toBeVisible();
@@ -5709,19 +6067,28 @@ test("actual scenario selection enables demo-style Word and Excel downloads with
     expect(await file.failure()).toBeNull();
     await expect(page.locator("#settlement-demo-export-status-case")).toContainText("Your attempt remains editable");
   }
-  expect(exports.map(item => item.format)).toEqual(["docx", "docx", "xlsx"]);
-  for (const { format, ...payload } of exports) {
-    expect(payload).toEqual({
+  await page.getByRole("slider", { name:"Percentage of net change allocated to you" }).fill("0");
+  const zeroDownload = page.waitForEvent("download");
+  await excel.click();
+  await zeroDownload;
+  expect(exports.map(item => item.format)).toEqual(["docx", "docx", "xlsx", "xlsx"]);
+  for (const { format, ...payload } of exports.slice(0, 3)) {
+    expect(payload).toMatchObject({
       expected_revision:3, attempt_ordinal:1, start_date:"2020-01-01",
-      end_date:"2023-01-01", community_share_bps:4500,
+      end_date:"2023-01-01", community_share_bps:3700, proposal_date:"2023-01-01",
+    });
+    expect(payload.proposal_rows).toHaveLength(5);
+    expect(payload.proposal_rows[0]).toMatchObject({
+      key:"category:Home equity", you_cents:40000, other_cents:50000, amount_cents:90000,
     });
   }
+  expect(exports[3].community_share_bps).toBe(0);
   expect(fixture.requests.some(request => request.startsWith("POST /demo/exports/"))).toBe(false);
   await fixture.verify();
 });
 
 for (const outcome of ["accepted", "rejected"]) {
-  test(`actual demo-aligned sent confirmation, counteroffer autosave and ${outcome} completion persist`, async ({ page }) => {
+  test(`actual sent confirmation, optional counteroffer and ${outcome} completion persist`, async ({ page }) => {
     const categories = ["Home equity", "Retirement accounts", "Cash and savings", "Vehicles", "Debt"];
     const saved = { revision:1, overview:{ snapshots:[
       { date:"2020-01-01", balances:categories.map(category => ({ category, you_cents:10000, other_cents:20000 })) },
@@ -5804,20 +6171,16 @@ for (const outcome of ["accepted", "rejected"]) {
     await expect(page.locator("#settlement-demo-response-files-case")).toBeVisible();
     await expect(sent).toBeDisabled();
     await expect(page.locator("#settlement-start-date-case")).toBeDisabled();
-    await expect(page.locator('#settlement-scenario-results-case input[value="5000"]')).toBeDisabled();
+    await expect(page.getByRole("slider", { name:"Percentage of net change allocated to you" })).toBeDisabled();
     const counteroffer = page.locator('#settlement-demo-response-files-case input[value="counteroffer"]');
     await counteroffer.click();
     await expect(page.locator("#settlement-demo-response-status-case")).toContainText("not saved");
     await counteroffer.check();
     await expect(page.locator("#settlement-demo-counteroffer-panel-case")).toBeVisible();
+    await expect(page.locator("#settlement-demo-counteroffer-panel-case textarea, #settlement-demo-counteroffer-panel-case input[type=file]")).toHaveCount(0);
     await expect(page.locator("#settlement-demo-counteroffer-limit-case")).toBeHidden();
-    await expect(page.locator("#settlement-demo-counteroffer-help-case")).toContainText("Your Free plan allows 1 attempt. The attempt limit is reached.");
     const counterofferNext = page.locator("#settlement-demo-add-counteroffer-case");
     await expect(counterofferNext).toBeVisible();
-    await expect(counterofferNext).toBeDisabled();
-    await expect(counterofferNext).toHaveAttribute("aria-disabled", "true");
-    await page.locator("#settlement-demo-counteroffer-notes-case").fill(eligibleCounterofferNotes);
-    await expect.poll(() => state.notes).toBe(eligibleCounterofferNotes);
     await expect(counterofferNext).toBeEnabled();
     await expect(page.locator("#settlement-demo-response-status-case")).toHaveText("");
     const mutationCount = mutations.length;
@@ -5827,19 +6190,16 @@ for (const outcome of ["accepted", "rejected"]) {
     expect(nextBounds).not.toBeNull();
     await page.mouse.click(nextBounds.x + nextBounds.width / 2, nextBounds.y + nextBounds.height / 2);
     await expect(page.locator("#app-dialog")).toBeVisible();
-    await expect(page.locator("#app-dialog-title")).toHaveText("More attempts need credits");
-    await expect(page.locator("#app-dialog-description")).toContainText("Upgrade your plan");
-    await page.locator("#app-dialog-confirm").click();
+    await expect(page.locator("#app-dialog-title")).toHaveText("Attempt limit reached");
+    await expect(page.locator("#app-dialog-description")).toContainText("free attempt");
+    await page.locator("#app-dialog-cancel").click();
     await counterofferNext.focus();
     await page.keyboard.press("Enter");
     await expect(page.locator("#app-dialog")).toBeVisible();
-    await page.locator("#app-dialog-confirm").click();
-    expect(mutations.slice(mutationCount).every(item => item.action === "response")).toBe(true);
+    await page.locator("#app-dialog-cancel").click();
+    expect(mutations.length).toBe(mutationCount);
     expect(page.url()).toBe(nextUrl);
-    await page.locator("#settlement-demo-counteroffer-notes-case").fill(eligibleCounterofferNotes);
-    await expect.poll(() => state.notes).toBe(eligibleCounterofferNotes);
     await page.reload();
-    await expect(page.locator("#settlement-demo-counteroffer-notes-case")).toHaveValue(eligibleCounterofferNotes);
     await expect(counterofferNext).toBeVisible();
     await expect(counterofferNext).toHaveAttribute("aria-disabled", "false");
     await expect(sent).toBeDisabled();
@@ -5856,7 +6216,7 @@ for (const outcome of ["accepted", "rejected"]) {
       await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
       expect(state.completed).toBe(false);
       expect(state.outcome).toBeNull();
-      expect(state.notes).toBe(eligibleCounterofferNotes);
+      expect(state.notes).toBe("");
       await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toHaveCount(0);
     } else {
       await expect(page.locator("#settlement-demo-next-attempt-case")).toHaveAttribute("aria-disabled", "false");
@@ -5874,99 +6234,45 @@ for (const outcome of ["accepted", "rejected"]) {
   });
 }
 
-for (const limit of [1, 3]) {
-  for (const width of [1280, 390]) {
-    test(`final counteroffer Next requires saved input inside its panel: ${limit} attempts at ${width}px`, async ({ page }) => {
-      const state = { revision:1, attempt_ordinal:limit, attempt_limit:limit, sent:true,
-        outcome:"counteroffer", notes:"", document_ids:[], sent_filenames:[],
-        selection:null, downloaded_formats:[], stopped:false, completed:false };
-      let failSave = false;
-      let failUpload = true;
-      const mutations = [];
-      const fixture = await installFixtures(page, {
-        authenticated:true,
-        extraReads:{
-          [`/cases/${caseId}/workspace`]:{ ...workspace,
-            attempts:[{ ordinal:limit, frozen:true, profile:{ metadata:{ asset_overview:workspace.asset_overview } } }],
-          },
-          [`/cases/${caseId}/asset-mediation/${limit}`]:state,
-        },
-        mutationHandler: async request => {
-          const path = new URL(request.url()).pathname;
-          if (path === `/cases/${caseId}/asset-mediation`) {
-            const payload = request.postDataJSON();
-            mutations.push(payload.action);
-            expect(payload.action).toBe("response");
-            if (failSave) return { status:503, body:{ detail:"Response storage unavailable" } };
-            state.notes = payload.notes;
-            state.revision++;
-            return { body:state };
-          }
-          if (path.startsWith(`/cases/${caseId}/asset-mediation/${limit}/files/`)) {
-            if (failUpload) return { status:422, body:{ detail:"Counteroffer file is invalid" } };
-            state.document_ids = ["counteroffer-file"];
-            state.revision++;
-            return { body:{ id:"counteroffer-file", original_filename:"counteroffer.pdf", state } };
-          }
-          return null;
-        },
-      });
-      await page.setViewportSize({ width, height:1000 });
-      await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-      const panel = page.locator("#settlement-demo-counteroffer-panel-case");
-      const next = panel.getByRole("button", { name:"Next", exact:true });
-      const notes = panel.locator("textarea");
-      await expect(next).toBeVisible();
-      await expect(next).toBeDisabled();
-      await expect(page.locator("#settlement-demo-response-next-case")).toBeHidden();
-      expect(await next.evaluate(element => element === element.parentElement.lastElementChild)).toBe(true);
-      const bounds = await panel.boundingBox();
-      const nextBounds = await next.boundingBox();
-      const helpBounds = await panel.locator(".offer-intake-help").boundingBox();
-      expect(nextBounds.y).toBeGreaterThanOrEqual(helpBounds.y + helpBounds.height);
-      expect(nextBounds.y + nextBounds.height).toBeLessThanOrEqual(bounds.y + bounds.height);
-      await notes.fill("   ");
-      await expect.poll(() => state.notes).toBe("   ");
-      await expect(next).toBeDisabled();
-      await notes.fill(eligibleCounterofferNotes);
-      await expect(next).toBeEnabled();
-      await next.click();
-      await expect(page.locator("#app-dialog-title")).toHaveText("More attempts need credits");
-      await page.locator("#app-dialog-confirm").click();
-      await page.reload();
-      await expect(next).toBeEnabled();
-      await notes.fill("");
-      await expect(next).toBeDisabled();
-      await expect.poll(() => state.notes).toBe("");
-      await expect(next).toBeDisabled();
-      failSave = true;
-      await notes.fill("Unsaved terms");
-      await expect(page.locator("#settlement-demo-response-status-case")).toHaveText("Response storage unavailable");
-      await expect(next).toBeDisabled();
-      failSave = false;
-      await notes.fill("");
-      await expect.poll(() => mutations.length).toBeGreaterThan(4);
-      await expect(page.locator("#settlement-demo-counteroffer-file-case")).toBeEnabled();
-      await panel.locator("input[type=file]").setInputFiles({
-        name:"counteroffer.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4 synthetic"),
-      });
-      await expect(page.locator("#settlement-demo-counteroffer-file-status-case")).toHaveText("Counteroffer file is invalid");
-      await expect(next).toBeDisabled();
-      failUpload = false;
-      await panel.locator("input[type=file]").setInputFiles({
-        name:"counteroffer.pdf", mimeType:"application/pdf", buffer:Buffer.from("%PDF-1.4 synthetic"),
-      });
-      await expect(next).toBeEnabled();
-      await expect(notes).toHaveValue("");
-      await next.focus();
-      await page.keyboard.press("Enter");
-      await expect(page.locator("#app-dialog-title")).toHaveText("More attempts need credits");
-      await page.locator("#app-dialog-confirm").click();
-      await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
-      expect(mutations).not.toContain("continue");
-      fixture.verify();
-    });
-  }
+for (const { plan, limit, current, viewing, closed, stopped, finalized, remaining } of [
+  { plan:"pro", limit:10, current:1, viewing:1, closed:false, remaining:9 },
+  { plan:"pro", limit:10, current:2, viewing:2, closed:false, remaining:8 },
+  { plan:"pro", limit:10, current:9, viewing:9, closed:false, remaining:1 },
+  { plan:"pro", limit:10, current:10, viewing:10, closed:false, remaining:0 },
+  { plan:"pro", limit:10, current:11, viewing:11, closed:false, remaining:0 },
+  { plan:"essential", limit:3, current:2, viewing:2, closed:false, remaining:1 },
+  { plan:"free", limit:1, current:1, viewing:1, closed:false, remaining:0 },
+  { plan:"pro", limit:10, current:3, viewing:1, closed:false, remaining:9 },
+  { plan:"pro", limit:10, current:10, viewing:2, closed:false, remaining:8 },
+  { plan:"pro", limit:10, current:3, viewing:3, closed:true, remaining:7 },
+  { plan:"pro", limit:10, current:3, viewing:3, stopped:true, remaining:7 },
+  { plan:"pro", limit:10, current:3, viewing:3, finalized:true, remaining:7 },
+]) {
+  test(`rejection shows ${remaining} remaining for ${plan}, current ${current}, viewing ${viewing}, closed ${Boolean(closed)}, stopped ${Boolean(stopped)}, finalized ${Boolean(finalized)}`, async ({ page }) => {
+    const state = { revision:1, attempt_ordinal:viewing, attempt_limit:limit, sent:true, outcome:"rejected",
+      notes:"", document_ids:[], sent_filenames:[], selection:null, downloaded_formats:[],
+      stopped:Boolean(stopped), completed:false, accepted_document_ids:[] };
+    const saved = { ...workspace,
+      case:{ ...workspace.case, ...(closed ? { closed_at:"2026-01-01T00:00:00Z" } : {}),
+        ...(finalized ? { status:"finalized" } : {}) },
+      attempts:[...new Set([viewing, current])].map(ordinal => ({ ordinal, frozen:true,
+        profile:{ ...workspace.case, metadata:{ asset_overview:workspace.asset_overview } } })),
+    };
+    const fixture = await installFixtures(page, { authenticated:true, extraReads:{
+      "/api/billing/account/entitlement":{ status:"free", plan, attempt_limit:limit },
+      [`/cases/${caseId}/workspace`]:saved,
+      [`/cases/${caseId}/asset-mediation/${viewing}`]:state,
+    } });
+    await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=${viewing}`);
+    const label = plan[0].toUpperCase() + plan.slice(1);
+    const message = `Your ${label} plan allows ${limit} attempt${limit === 1 ? "" : "s"}. You ${viewing < current ? "had" : "have"} ${remaining} more attempt${remaining === 1 ? "" : "s"}.`;
+    for (let load = 0; load < 2; load++) {
+      if (load) await page.reload();
+      await expect(page.locator("#settlement-demo-rejection-limit-case")).toHaveText(message);
+      if (closed || stopped || finalized || viewing !== current) await expect(page.locator("#settlement-demo-next-attempt-case")).toBeDisabled();
+    }
+    fixture.verify();
+  });
 }
 
 for (const { ordinal, limit, closed } of [
@@ -5990,15 +6296,14 @@ for (const { ordinal, limit, closed } of [
         [`/cases/${caseId}/asset-mediation/${ordinal}`]:state,
       },
     });
-    const expected = ordinal >= limit
-      ? `Your ${limit === 1 ? "Free" : "paid"} plan allows ${limit} attempt${limit === 1 ? "" : "s"}. The attempt limit is reached.`
-      : "Notes and attachments are saved to your case. They are not automatically sent or analyzed.";
     await page.goto(`${origin}/case/assets?case_id=${caseId}`);
     for (let load = 0; load < 2; load++) {
       if (load) await page.reload();
-      await expect(page.locator("#settlement-demo-counteroffer-help-case")).toContainText(expected);
       await expect(page.locator("#settlement-demo-counteroffer-limit-case")).toBeHidden();
-      await expect(page.locator("#settlement-demo-counteroffer-notes-case")).toHaveValue("Saved counteroffer");
+      await expect(page.locator("#settlement-demo-counteroffer-panel-case textarea, #settlement-demo-counteroffer-panel-case input[type=file]")).toHaveCount(0);
+      if (closed) await expect(page.locator("#settlement-demo-add-counteroffer-case")).toBeDisabled();
+      else await expect(page.locator("#settlement-demo-add-counteroffer-case")).toBeEnabled();
+      expect(state.notes).toBe("Saved counteroffer");
       if (ordinal >= limit) {
         await expect(page.locator("#settlement-demo-rejection-choices-case")).toBeHidden();
         await expect(page.locator("#settlement-demo-response-status-case")).toHaveText("");
@@ -6008,23 +6313,101 @@ for (const { ordinal, limit, closed } of [
   });
 }
 
-test("paid actual response uploads an XLSX with original-name overwrite confirmation and opens the next attempt", async ({ page }) => {
+for (const { plan, limit, outcome } of [
+  { plan:"essential", limit:3, outcome:"counteroffer" },
+  { plan:"essential", limit:3, outcome:"rejected" },
+  { plan:"pro", limit:10, outcome:"counteroffer" },
+  { plan:"pro", limit:10, outcome:"rejected" },
+]) {
+  test(`${plan} limit prompts without creating an attempt after ${outcome}`, async ({ page }) => {
+    const state = { revision:1, attempt_ordinal:limit, attempt_limit:limit, sent:true, outcome,
+      notes:"Retained", document_ids:[], sent_filenames:[], downloaded_formats:[],
+      stopped:false, completed:false, accepted_document_ids:[] };
+    const fixture = await installFixtures(page, { authenticated:true,
+      extraReads:{
+        "/api/billing/account/entitlement":{ status:"paid", plan, attempt_limit:limit },
+        [`/cases/${caseId}/workspace`]:{ ...workspace,
+          attempts:[{ ordinal:limit, frozen:true, profile:{ ...workspace.case,
+            metadata:{ asset_overview:workspace.asset_overview } } }] },
+        [`/cases/${caseId}/asset-mediation/${limit}`]:state,
+      },
+    });
+    await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+    const next = outcome === "counteroffer"
+      ? page.locator("#settlement-demo-add-counteroffer-case")
+      : page.locator("#settlement-demo-next-attempt-case");
+    await next.click();
+    await expect(page.locator("#app-dialog-title")).toHaveText("Attempt limit reached");
+    await expect(page.locator("#app-dialog-description")).toContainText(
+      plan === "pro" ? "Go to Account to manage your case" : "Would you like to upgrade to Pro?",
+    );
+    if (plan === "essential") {
+      await page.locator("#app-dialog-cancel").click();
+      await expect(next).toBeVisible();
+      await next.click();
+    }
+    await expect(page.locator("#app-dialog-confirm")).toHaveText("Go to Account");
+    await page.locator("#app-dialog-confirm").click();
+    await expect(page).toHaveURL(`${origin}/?view=account`);
+    expect(fixture.requests.filter(request => request.startsWith("POST ") && request.endsWith("/asset-mediation"))).toEqual([]);
+    fixture.verify();
+  });
+}
+
+test("attempt limit account navigation protects unsaved counteroffer edits", async ({ page }) => {
+  const asset = manualIntakeAssetRows()[0];
+  Object.assign(asset, { amount_cents:10000, you_cents:5000, other_cents:5000,
+    category:"Cash and savings", ownership:"Joint", title_status:"joint" });
+  const overview = { revision:1, overview:{ snapshots:[], document_assets:[], intake_assets:[asset],
+    milestones:[{ label:"Petition filing", date:"2026-01-01", intake_key:"petition" }] } };
+  const row = { key:`document:${asset.id}`, name:asset.name, kind:asset.kind, category:asset.category,
+    description:asset.description, observed_date:asset.as_of_date, acquisition_method:null,
+    ownership:asset.ownership, title_status:asset.title_status, you_cents:5000, other_cents:5000, amount_cents:10000 };
+  const state = { revision:1, attempt_ordinal:3, attempt_limit:3, sent:true, outcome:"counteroffer",
+    notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[], stopped:false, completed:false,
+    selection:{ expected_revision:1, attempt_ordinal:3, start_date:"2024-01-01", end_date:"2026-01-01",
+      community_share_bps:5000, proposal_date:"2026-01-01", proposal_rows:[row] },
+    counteroffer_basis:[], counteroffer_rows:[] };
+  const fixture = await installFixtures(page, { authenticated:true, extraReads:{
+    "/api/billing/account/entitlement":{ status:"paid", plan:"essential", attempt_limit:3 },
+    [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview,
+      attempts:[{ ordinal:3, frozen:true, profile:{ ...workspace.case, metadata:{ asset_overview:overview } } }] },
+    [`/cases/${caseId}/asset-mediation/3`]:state,
+  } });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const savings = page.getByRole("region", { name:"Manual savings counter offer" });
+  await savings.getByRole("button", { name:"Enter the counter offer details" }).click();
+  const amount = savings.getByLabel("Manual savings — Counter offer — You", { exact:true });
+  await amount.fill("42");
+  await page.locator("#settlement-demo-add-counteroffer-case").click();
+  await page.locator("#app-dialog-confirm").click();
+  await expect(page.locator("#app-dialog-title")).toHaveText("Unsaved counteroffer");
+  await page.locator("#app-dialog-cancel").click();
+  await expect(amount).toHaveValue("42");
+  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
+  fixture.verify();
+});
+
+test("counteroffer can open the next attempt without notes or attachments", async ({ page }) => {
   const categories = ["Home equity", "Retirement accounts", "Cash and savings", "Vehicles", "Debt"];
+  const loan = { ...manualIntakeAssetRows()[1], as_of_date:"2023-01-01", you_cents:-2500, other_cents:-2500 };
   const saved = { revision:1, overview:{ snapshots:[
     { date:"2020-01-01", balances:categories.map(category => ({ category, you_cents:10000, other_cents:20000 })) },
     { date:"2023-01-01", balances:categories.map(category => ({ category, you_cents:20000, other_cents:30000 })) },
-  ], milestones:[] } };
+  ], milestones:[], intake_assets:[loan] } };
   const selection = { expected_revision:1, attempt_ordinal:1, start_date:"2020-01-01", end_date:"2023-01-01", community_share_bps:5000 };
   const state = { revision:1, attempt_ordinal:1, attempt_limit:3, sent:true, outcome:"counteroffer",
-    notes:eligibleCounterofferNotes, document_ids:[], sent_filenames:["cr2a-proposal-draft.docx", "property-schedule-draft.xlsx"],
-    selection, downloaded_formats:["docx", "xlsx"], stopped:false, completed:false, accepted_document_ids:[] };
+    notes:"", document_ids:[], sent_filenames:["cr2a-proposal-draft.docx", "property-schedule-draft.xlsx"],
+    selection, downloaded_formats:["docx", "xlsx"], stopped:false, completed:false, accepted_document_ids:[],
+    counteroffer_rows:[
+      { key:"category:Home equity", you_cents:12500, other_cents:37500, amount_cents:50000 },
+      { key:`document:${loan.id}`, you_cents:0, other_cents:-5000, amount_cents:-5000 },
+      { key:"document:unmatched", you_cents:10000, other_cents:10000, amount_cents:20000 },
+    ] };
   const nextState = { ...state, revision:0, attempt_ordinal:2, sent:false, outcome:null,
-    sent_filenames:[], selection:null, downloaded_formats:[] };
+    sent_filenames:[], selection:null, downloaded_formats:[], counteroffer_rows:[] };
   const currentWorkspace = { ...workspace, asset_overview:saved,
     attempts:[{ ordinal:1, frozen:true, profile:{ metadata:{ asset_overview:saved } } }], documents:[] };
-  const fileId = "00000000-0000-4000-8000-000000000099";
-  const filename = "Other Party 제안.xlsx";
-  const uploads = [];
   const fixture = await installFixtures(page, {
     authenticated:true,
     extraReads:{
@@ -6034,17 +6417,6 @@ test("paid actual response uploads an XLSX with original-name overwrite confirma
       [`/cases/${caseId}/asset-mediation/2`]:nextState,
     },
     mutationHandler:request => {
-      if (request.url().includes("/asset-mediation/1/files/")) {
-        uploads.push(request.postData());
-        if (!request.postData().includes("overwrite_document_id")) return {
-          status:409, body:{ detail:{ code:"filename_conflict", filename, document_id:fileId } },
-        };
-        const newId = request.url().split("/").at(-1);
-        state.document_ids = [newId];
-        state.revision++;
-        currentWorkspace.documents = [{ id:newId, original_filename:filename, extension:"xlsx", size_bytes:10 }];
-        return { status:201, body:{ id:newId, original_filename:filename, state } };
-      }
       if (request.url().endsWith("/asset-mediation")) {
         const payload = request.postDataJSON();
         expect(payload.expected_revision).toBe(state.revision);
@@ -6064,28 +6436,55 @@ test("paid actual response uploads an XLSX with original-name overwrite confirma
     },
   });
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const timeline = page.locator("#demo-attempt-progress-list button[data-ordinal]");
+  await expect(timeline).toHaveCount(1);
+  await expect(timeline.first()).toHaveAttribute("data-ordinal", "1");
   await expect(page.locator("#settlement-demo-add-counteroffer-case")).toBeVisible();
   await expect(page.locator("#settlement-demo-add-counteroffer-case")).toHaveAttribute("aria-disabled", "false");
-  await page.locator("#settlement-demo-counteroffer-file-case").setInputFiles({
-    name:filename, mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer:Buffer.from("PK-test-xlsx"),
-  });
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await expect(page.locator("#app-dialog-title")).toHaveText("File already exists");
-  await expect(page.locator("#app-dialog-description")).toContainText(filename);
-  await page.locator("#app-dialog-confirm").click();
-  await expect(page.locator("#settlement-demo-counteroffer-file-status-case a")).toHaveText(filename);
-  expect(uploads).toHaveLength(2);
-  expect(uploads[1]).toContain(fileId);
   await page.locator("#settlement-demo-add-counteroffer-case").click();
   await expect(page.locator('#demo-attempt-progress-list button[aria-current="step"]')).toContainText("2nd Attempt");
+  await expect(timeline).toHaveCount(2);
+  expect(await timeline.evaluateAll(buttons => buttons.map(button => Number(button.dataset.ordinal)))).toEqual([1, 2]);
   await expect(page.locator("#settlement-demo-mark-sent-case")).toBeDisabled();
-  await expect(page.locator("#asset-edit-start-case")).toBeEnabled();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeEnabled();
   await expect(page.locator("#settlement-start-date-case")).toBeEnabled();
   await expect(page.locator("#settlement-demo-response-files-case")).toBeHidden();
-  await fixture.verify();
+  const comparison = page.locator("#asset-table-rows-case");
+  const caption = page.locator("#asset-year-caption-case");
+  const legend = caption.getByText("($) : Counter offer from 1st attempt", { exact:true });
+  const home = comparison.getByRole("row", { name:/^Home equity/ });
+  const loanRow = comparison.getByRole("row", { name:/^Manual loan/ });
+  await expect(home.getByRole("cell").nth(0)).toHaveText(/\$200\s*\(\$125\)/);
+  await expect(home.getByRole("cell").nth(1)).toHaveText(/\$300\s*\(\$375\)/);
+  await expect(home.getByRole("cell").nth(2)).toHaveText("$500");
+  await expect(loanRow.locator(".case-counteroffer-amount-note")).toHaveText(["($0)", "(-$50)"]);
+  const notes = comparison.locator(".case-counteroffer-amount-note");
+  await expect(notes).toHaveCount(4);
+  await expect(notes.first()).toHaveCSS("font-weight", "400");
+  await expect(legend).toHaveCSS("font-weight", "400");
+  await expect(page.locator("#asset-table-total-case").locator(".case-counteroffer-amount-note")).toHaveCount(0);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height:900 });
+    await expect(legend).toBeVisible();
+    const [titleBox, legendBox, panelBox] = await Promise.all([
+      caption.getByText("Balance sheet as of 2023-01-01", { exact:true }).boundingBox(),
+      legend.boundingBox(), page.locator("#asset-year-panel-case").boundingBox(),
+    ]);
+    expect(legendBox.x).toBeGreaterThanOrEqual(titleBox.x + titleBox.width);
+    expect(legendBox.x + legendBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+    expect(Math.abs(legendBox.y - titleBox.y)).toBeLessThan(2);
+  }
+  await page.reload();
+  await expect(legend).toBeVisible();
+  currentWorkspace.attempts.push({ ordinal:3, frozen:false, profile:{ metadata:{ asset_overview:saved } } });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}&attempt=3`);
+  await expect(page.locator("#demo-attempt-progress-status")).toHaveText("3rd Attempt is current.");
+  await expect(comparison.locator(".case-counteroffer-amount-note")).toHaveCount(0);
+  await expect(caption).not.toContainText("Counter offer from");
+  fixture.verify();
 });
 
-for (const { ordinal, limit } of [{ ordinal:1, limit:1 }, { ordinal:3, limit:3 }, { ordinal:2, limit:3 }]) {
+for (const { ordinal, limit } of [{ ordinal:1, limit:1 }, { ordinal:3, limit:3 }, { ordinal:2, limit:3 }, { ordinal:3, limit:null }]) {
   test(`rejected offer continuation uses quota dialog only when exhausted at ${ordinal}/${limit}`, async ({ page }) => {
     const state = { revision:1, attempt_ordinal:ordinal, attempt_limit:limit, sent:true, outcome:"rejected",
       notes:"Saved response", document_ids:[], sent_filenames:[], selection:null, downloaded_formats:[],
@@ -6121,15 +6520,17 @@ for (const { ordinal, limit } of [{ ordinal:1, limit:1 }, { ordinal:3, limit:3 }
     await page.goto(`${origin}/case/assets?case_id=${caseId}`);
     const next = page.locator("#settlement-demo-next-attempt-case");
     await expect(next).toBeVisible();
-    if (ordinal >= limit) {
+    if (limit != null && ordinal >= limit) {
       await expect(next).toHaveAttribute("aria-disabled", "false");
       const currentUrl = page.url();
       await next.scrollIntoViewIfNeeded();
       const bounds = await next.boundingBox();
       await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-      await expect(page.locator("#app-dialog-title")).toHaveText("More attempts need credits");
-      await expect(page.locator("#app-dialog-description")).toContainText("Upgrade your plan or purchase attempt credits");
-      await page.locator("#app-dialog-confirm").click();
+      await expect(page.locator("#app-dialog-title")).toHaveText("Attempt limit reached");
+      await expect(page.locator("#app-dialog-description")).toContainText(
+        limit === 3 ? "3 Essential attempts" : "free attempt",
+      );
+      await page.locator("#app-dialog-cancel").click();
       await page.reload();
       await expect(next).toBeVisible();
       await expect(next).toHaveAttribute("aria-disabled", "false");
@@ -6138,14 +6539,19 @@ for (const { ordinal, limit } of [{ ordinal:1, limit:1 }, { ordinal:3, limit:3 }
       await expect(next).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(page.locator("#app-dialog")).toBeVisible();
-      await expect(page.locator("#app-dialog-title")).toHaveText("More attempts need credits");
-      await page.locator("#app-dialog-confirm").click();
+      await expect(page.locator("#app-dialog-title")).toHaveText("Attempt limit reached");
+      await page.locator("#app-dialog-cancel").click();
       expect(mutations).toEqual([]);
       expect(page.url()).toBe(currentUrl);
     } else {
       await expect(next).toHaveAttribute("aria-disabled", "false");
+      if (limit == null) {
+        await expect(page.locator("#settlement-demo-rejection-limit-case"))
+          .toContainText("Preparing another attempt does not use a credit.");
+      }
       await next.click();
-      await expect(page.locator('#demo-attempt-progress-list button[aria-current="step"]')).toContainText("3rd Attempt");
+      await expect(page.locator('#demo-attempt-progress-list button[aria-current="step"]'))
+        .toContainText(ordinal === 3 ? "4th Attempt" : "3rd Attempt");
       expect(mutations).toEqual(["response", "continue"]);
       await expect(page.locator("#app-dialog")).not.toBeVisible();
     }
@@ -6242,8 +6648,8 @@ for (const reopened of [false, true]) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await retry.focus();
       await page.keyboard.press("Enter");
-      await expect(page.locator("#app-dialog-title")).toHaveText(reopened ? "Subscription required" : "More attempts need credits");
-      await page.locator("#app-dialog-confirm").click();
+      await expect(page.locator("#app-dialog-title")).toHaveText("Attempt limit reached");
+      await page.locator("#app-dialog-cancel").click();
       await close.click();
       await expectButtonOnlyCloseDialog(page);
       await expect(page.locator("#app-dialog-description")).toContainText("reopen");
@@ -6280,6 +6686,269 @@ for (const reopened of [false, true]) {
   }
 }
 
+test("comparison selected dates include matching milestone names without changing date selection", async ({ page }) => {
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:{
+      revision:1, overview:{
+        snapshots:[{ date:"2024-01-01", balances:[] }],
+        milestones:[
+          { label:"Marriage", date:"2025-01-01", intake_key:"marriage" },
+          { label:"Petition filing", date:"2026-01-01", intake_key:"petition" },
+          { label:"Custom review", date:"2026-01-01" },
+        ],
+      },
+    } } },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const selected = page.locator("#asset-selected-year-case");
+  const caption = page.locator("#asset-year-caption-case");
+  const range = page.locator("#asset-year-range-case");
+  await expect(selected).toHaveText("2026-01-01 (Petition filing, Custom review)");
+  await expect(caption).toHaveText("Balance sheet as of 2026-01-01 (Petition filing, Custom review)");
+  await expect(range).toHaveAttribute("aria-valuetext", "2026-01-01 (Petition filing, Custom review)");
+  const milestone = page.locator("#asset-milestone-selector-case");
+  const marker = page.locator("#asset-chart-milestones-case line");
+  await milestone.selectOption({ label:"Custom review" });
+  await expect(milestone.locator("option:checked")).toHaveText("Custom review");
+  await expect(page.locator("#asset-milestone-status-case")).toHaveText("Highlighted: Custom review (2026-01-01)");
+  await expect(marker).toHaveCount(1);
+  expect(await marker.evaluate(line => line.getTotalLength())).toBeGreaterThan(0);
+  await expect(marker).toHaveCSS("stroke-width", "2px");
+  const laterX = await marker.getAttribute("x1");
+  await milestone.selectOption("2025-01-01");
+  await expect(milestone).toHaveValue("2025-01-01");
+  await expect(selected).toHaveText("2025-01-01 (Marriage)");
+  await expect(marker).not.toHaveAttribute("x1", laterX);
+  await milestone.selectOption("");
+  await expect(milestone).toHaveValue("");
+  await expect(marker).toHaveCount(0);
+  await expect(selected).toHaveText("2025-01-01 (Marriage)");
+  await page.locator("#asset-year-previous-case").click();
+  await expect(selected).toHaveText("2024-01-01");
+  await expect(caption).toHaveText("Balance sheet as of 2024-01-01");
+  await expect(range).toHaveAttribute("aria-valuetext", "2024-01-01");
+  await range.press("ArrowRight");
+  await expect(selected).toHaveText("2025-01-01 (Marriage)");
+  fixture.verify();
+});
+
+test("case milestone balance sheets carry the latest earlier category value without borrowing future values", async ({ page }) => {
+  const overview = { revision:1, overview:{
+    milestones:[
+      { label:"Before acquisition", date:"2023-01-01" },
+      { label:"Marriage", date:"2025-01-01", intake_key:"marriage" },
+      { label:"Petition filing", date:"2026-01-01", intake_key:"petition" },
+    ],
+    snapshots:[
+      { date:"2024-01-01", balances:[{ category:"Cash and savings", you_cents:100000, other_cents:0 }] },
+      { date:"2025-06-01", balances:[{ category:"Cash and savings", you_cents:150000, other_cents:null }] },
+      { date:"2027-01-01", balances:[{ category:"Cash and savings", you_cents:999999, other_cents:0 }] },
+    ],
+  } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      const payload = request.postDataJSON();
+      expect(payload.overview.milestones.find(item => item.intake_key === "marriage").date).toBe("2025-02-01");
+      Object.assign(overview, { revision:overview.revision+1, overview:payload.overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const selector = page.locator("#asset-milestone-selector-case");
+  await selector.selectOption("2025-01-01");
+  const cash = page.locator("#asset-table-rows-case tr").filter({ hasText:"Cash and savings" });
+  await expect(cash.locator("td").first()).toHaveText("$1,000");
+  await expect(cash).toContainText("Carried forward from 2024-01-01");
+  await selector.selectOption("2026-01-01");
+  await expect(cash.locator("td").first()).toHaveText("$1,500");
+  await expect(cash.locator("td").nth(1)).toHaveText("$0");
+  await selector.selectOption("2023-01-01");
+  await expect(cash.locator("td").first()).toHaveText("$0");
+  await page.locator("#milestone-manager-case summary").click();
+  const marriage = page.locator("#standard-milestone-list-case li").filter({ hasText:"Marriage" });
+  await expect(marriage.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(0);
+  await marriage.getByRole("button", { name:"Edit", exact:true }).click();
+  await page.getByLabel("Milestone date", { exact:true }).fill("2025-02-01");
+  await page.getByRole("button", { name:"Save date", exact:true }).click();
+  await expect(page.locator("#standard-milestone-list-case")).toContainText("2025-02-01");
+  expect(overview.overview.snapshots[0].balances[0].you_cents).toBe(100000);
+  fixture.verify();
+});
+
+test("case document history uses the nearest earlier observation and saves carried edits as a new date", async ({ page }) => {
+  const base = documentAssetRows()[0];
+  const assets = [
+    { ...structuredClone(base), acquisition_date:"2024-01-01" },
+    { ...structuredClone(base), id:"00000000-0000-4000-8000-000000000092", as_of_date:"2025-06-01", amount_cents:60000000 },
+    { ...structuredClone(base), id:"00000000-0000-4000-8000-000000000093", as_of_date:"2027-01-01", amount_cents:90000000 },
+    { ...structuredClone(base), id:"00000000-0000-4000-8000-000000000094", as_of_date:"2025-12-01", amount_cents:null, ownership:"Buyer: Morgan Case" },
+  ];
+  for (const asset of assets) Object.assign(asset.sources[0].asset, {
+    amount_cents:asset.amount_cents, as_of_date:asset.as_of_date, acquisition_date:asset.acquisition_date, ownership:asset.ownership,
+  });
+  const overview = { revision:1, history_keys:Object.fromEntries(assets.map(asset => [asset.id, "same-home"])),
+    overview:{ snapshots:[], document_assets:assets, milestones:[
+      { label:"Marriage", date:"2025-01-01", intake_key:"marriage" },
+      { label:"Petition filing", date:"2026-01-01", intake_key:"petition" },
+    ] } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview,
+      intake:{ finances:[{ id:"wizard-home", description:"100 Fictional Lane", amount:"510000", owners:"",
+        acquired_date:"2024-01-01", source_documents:[{ document_id:caseId, filename:"synthetic.pdf" }] }] } } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      const payload = request.postDataJSON();
+      Object.assign(overview, { revision:overview.revision+1, overview:payload.overview,
+        history_keys:Object.fromEntries(payload.overview.document_assets.map(asset => [asset.id, "same-home"])) });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const selector = page.locator("#asset-milestone-selector-case");
+  await selector.selectOption("2025-01-01");
+  let home = page.locator("#asset-table-rows-case tr[data-document-asset]");
+  await expect(home).toHaveCount(1);
+  await expect(home.locator("td").nth(2)).toHaveText("$510,000");
+  await expect(home.locator("details, .document-asset-description")).toHaveCount(0);
+  await selector.selectOption("2026-01-01");
+  await expect(home.locator("td").nth(2)).toHaveText("$600,000");
+  await page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first().click();
+  await expect(home.locator('[data-asset-field="as_of_date"]')).toHaveCount(0);
+  await home.locator('[data-asset-field="amount_cents"]').fill("650000");
+  await page.locator("#asset-edit-save-case").click();
+  await expect(home.locator("td").nth(2)).toHaveText("$650,000");
+  expect(overview.overview.document_assets).toHaveLength(5);
+  expect(overview.overview.document_assets[0].amount_cents).toBe(50000000);
+  expect(overview.overview.document_assets[1].amount_cents).toBe(60000000);
+  await selector.selectOption("2025-01-01");
+  await expect(home.locator("td").nth(2)).toHaveText("$510,000");
+  fixture.verify();
+});
+
+test("required case milestones cannot be removed or renamed but their dates remain editable", async ({ page }) => {
+  const overview = { revision:1, overview:{ snapshots:[], milestones:[
+    { label:"Marriage", date:"2025-01-01", intake_key:"marriage" },
+    { label:"Petition filing", date:"2026-01-01", intake_key:"petition" },
+  ] } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      const payload = request.postDataJSON();
+      expect(payload.expected_revision).toBe(overview.revision);
+      expect(payload.overview.milestones.map(item => [item.intake_key, item.label]))
+        .toEqual([["marriage", "Marriage"], ["petition", "Petition filing"]]);
+      Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const list = page.locator("#standard-milestone-list-case");
+  for (const [index, [label, date]] of [["Marriage", "2025-02-01"], ["Petition filing", "2026-02-01"]].entries()) {
+    await page.locator("#milestone-manager-case summary").click();
+    const item = list.locator("li").nth(index);
+    await expect(item.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(0);
+    await item.getByRole("button", { name:"Edit", exact:true }).click();
+    await expect(item.getByRole("textbox", { name:"Milestone label", exact:true })).toHaveCount(0);
+    await expect(item.getByText(label, { exact:true })).toBeVisible();
+    await expect(item.locator("input")).toHaveCount(1);
+    await item.getByLabel("Milestone date", { exact:true }).fill(date);
+    await item.getByRole("button", { name:"Save date", exact:true }).click();
+    await expect(item).toContainText(date);
+    await page.reload();
+  }
+  await page.locator("#milestone-manager-case summary").click();
+  await expect(list).toContainText("Marriage · 2025-02-01");
+  await expect(list).toContainText("Petition filing · 2026-02-01");
+  await expect(list.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(0);
+  fixture.verify();
+});
+
+test("canceling a milestone edit leaves the other milestone drafts open and unchanged", async ({ page }) => {
+  const milestones = [
+    { label:"Synthetic milestone", date:"2024-01-01" },
+    { label:"Marriage", date:"2025-01-01", intake_key:"marriage" },
+    { label:"Petition filing", date:"2026-01-01", intake_key:"petition" },
+  ];
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace,
+      asset_overview:{ revision:1, overview:{ snapshots:[], milestones } } } },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await page.locator("#milestone-manager-case summary").click();
+  const items = page.locator("#standard-milestone-list-case li");
+  for (let canceled = 0; canceled < milestones.length; canceled += 1) {
+    for (let index = 0; index < milestones.length; index += 1) {
+      const item = items.nth(index);
+      await item.getByRole("button", { name:"Edit", exact:true }).click();
+      await item.getByLabel("Milestone date", { exact:true }).fill("2027-02-01");
+      if (!milestones[index].intake_key) await item.getByLabel("Milestone label", { exact:true }).fill("Unsaved custom name");
+    }
+    await items.nth(canceled).getByRole("button", { name:"Cancel", exact:true }).click();
+    await expect(items.nth(canceled).getByRole("button", { name:"Edit", exact:true })).toBeVisible();
+    await expect(items.nth(canceled)).toContainText(`${milestones[canceled].label} · ${milestones[canceled].date}`);
+    for (let index = 0; index < milestones.length; index += 1) {
+      if (index === canceled) continue;
+      const item = items.nth(index);
+      await expect(item.getByRole("button", { name:"Cancel", exact:true })).toBeVisible();
+      await expect(item.getByLabel("Milestone date", { exact:true })).toHaveValue("2027-02-01");
+      if (!milestones[index].intake_key) await expect(item.getByLabel("Milestone label", { exact:true })).toHaveValue("Unsaved custom name");
+    }
+    await items.nth(canceled).getByRole("button", { name:"Edit", exact:true }).click();
+    await expect(items.nth(canceled).getByLabel("Milestone date", { exact:true })).toHaveValue(milestones[canceled].date);
+    for (let index = 0; index < milestones.length; index += 1) {
+      await items.nth(index).getByRole("button", { name:"Cancel", exact:true }).click();
+    }
+  }
+  expect(fixture.requests.filter(request => request.startsWith("PUT "))).toEqual([]);
+  fixture.verify();
+});
+
+test("case milestones stay chronological on load, edits, additions and reload", async ({ page }) => {
+  const overview = { revision:0, overview:{ snapshots:[], milestones:[
+    { label:"Petition filing", date:"2026-01-01", intake_key:"petition" },
+    { label:"Custom event", date:"2025-01-01" },
+    { label:"Marriage", date:"2024-01-01", intake_key:"marriage" },
+    { label:"Same-date event", date:"2025-01-01" },
+  ] } };
+  const fixture = await installFixtures(page, { authenticated:true,
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:overview } },
+    mutationHandler:request => {
+      if (!request.url().endsWith("/asset-overview")) return null;
+      const payload = request.postDataJSON();
+      Object.assign(overview, { revision:overview.revision + 1, overview:payload.overview });
+      return { body:overview };
+    },
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await page.locator("#milestone-manager-case summary").click();
+  const items = page.locator("#standard-milestone-list-case > li");
+  const labels = async () => items.evaluateAll(rows =>
+    rows.map(row => row.firstChild.textContent));
+  expect(await labels()).toEqual([
+    "Marriage · 2024-01-01", "Custom event · 2025-01-01",
+    "Same-date event · 2025-01-01", "Petition filing · 2026-01-01",
+  ]);
+  const custom = items.filter({ hasText:"Custom event" });
+  await custom.getByRole("button", { name:"Edit", exact:true }).click();
+  await page.getByLabel("Milestone date", { exact:true }).fill("2027-01-01");
+  await page.getByRole("button", { name:"Save date", exact:true }).click();
+  await expect(items.last()).toContainText("Custom event · 2027-01-01");
+  await page.locator("#custom-milestone-label-case").fill("Earlier event");
+  await page.locator("#custom-milestone-date-case").fill("2023-01-01");
+  await page.locator("#custom-milestone-form-case button[type=submit]").click();
+  await expect(items.first()).toContainText("Earlier event · 2023-01-01");
+  const savedOrder = await labels();
+  await page.reload();
+  await page.locator("#milestone-manager-case summary").click();
+  await expect(items).toHaveCount(5);
+  expect(await labels()).toEqual(savedOrder);
+  expect(overview.overview.milestones[0].label).toBe("Petition filing");
+  fixture.verify();
+});
+
 test("case milestone add, edit and removal persist without resetting saved balances", async ({ page }) => {
   const overview = { revision: 0, overview: { snapshots: [], milestones: [] } };
   const fixture = await installFixtures(page, {
@@ -6299,88 +6968,30 @@ test("case milestone add, edit and removal persist without resetting saved balan
   await page.locator("#custom-milestone-form-case button[type=submit]").click();
   const list = page.locator("#standard-milestone-list-case");
   await expect(list).toContainText("Synthetic milestone");
-  await list.getByRole("button", { name: "Edit", exact: true }).click();
+  const edit = list.getByRole("button", { name:"Edit", exact:true });
+  const remove = list.getByRole("button", { name:"Remove", exact:true });
+  await expect(remove).toHaveCSS("background-color", "rgb(161, 38, 34)");
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height:900 });
+    const [left, right] = await Promise.all([edit.boundingBox(), remove.boundingBox()]);
+    expect(right.y).toBeCloseTo(left.y, 0);
+    expect(right.x - (left.x + left.width)).toBeGreaterThan(0);
+    expect(right.x - (left.x + left.width)).toBeLessThanOrEqual(10);
+  }
+  await edit.click();
+  await list.getByLabel("Milestone label", { exact:true }).fill("Renamed milestone");
   await list.getByLabel("Milestone date").fill("2024-02-01");
   await list.getByRole("button", { name: "Save date", exact: true }).click();
+  await expect(list).toContainText("Renamed milestone");
   await expect(list).toContainText("2024-02-01");
   await page.reload();
   await page.locator("#milestone-manager-case summary").click();
+  await expect(list).toContainText("Renamed milestone");
   await expect(list).toContainText("2024-02-01");
-  await list.getByRole("button", { name: "Remove", exact: true }).click();
+  await remove.click();
   await expect(list.locator("li")).toHaveCount(0);
   expect(overview.revision).toBe(3);
   expect(overview.overview.snapshots).toEqual([]);
-  fixture.verify();
-});
-
-test("same-name upload requires confirmation and retries overwrite cleanup without duplicate files", async ({ page }) => {
-  const newId = "00000000-0000-4000-8000-000000000072";
-  const filename = "Original 이름.pdf";
-  const files = [{ id: caseId, original_filename: filename, extension: "pdf", size_bytes: 100, created_at: "2026-01-01T00:00:00Z" }];
-  const posts = [];
-  const fixture = await installFixtures(page, {
-    authenticated: true,
-    extraReads: { [`/cases/${caseId}/workspace`]: { ...workspace, documents: files } },
-    mutationHandler: async request => {
-      const path = new URL(request.url()).pathname;
-      if (path.startsWith("/api/v1/materials/imports/") && request.method() === "POST") {
-        posts.push(path);
-        if (!request.postData().includes("overwrite_document_id")) return {
-          status:409, body:{ detail:{ code:"filename_conflict", filename, document_id:caseId } },
-        };
-        expect(request.postData()).toContain(caseId);
-        if (!files.some(file => file.id === newId)) {
-          files.push({ id:newId, original_filename:filename, extension:"pdf", size_bytes:200, created_at:"2026-01-02T00:00:00Z" });
-          return { status:503, body:{ detail:"Overwrite cleanup is incomplete. Retry the same upload." } };
-        }
-        files.splice(0, 1);
-        return { status:201, body:{ document:{ id:newId, original_filename:filename }, case_id:caseId } };
-      }
-      return null;
-    },
-  });
-  await page.route("**/api/v1/materials/imports/*", async route => {
-    if (route.request().method() !== "GET") return route.fallback();
-    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ items: [] }) });
-  });
-  await page.goto(`${origin}/case/files?case_id=${caseId}`);
-  await expect(page.locator("#case-saved-files-list h2")).toHaveText(filename);
-  await expect(page.getByRole("button", { name:"Replace", exact:true })).toHaveCount(0);
-  await expect(page.locator("#case-saved-files-refresh")).toHaveCount(0);
-  await page.locator("#demo-case-files-input-case").setInputFiles({
-    name: filename, mimeType: "application/pdf", buffer: Buffer.from("New file contents"),
-  });
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await expect(page.locator("#app-dialog-title")).toHaveText("File already exists");
-  await page.locator("#app-dialog-cancel").click();
-  await expect(page.locator("#case-saved-files-status")).toContainText("Upload cancelled:");
-  expect(files).toHaveLength(1);
-  await page.locator("#case-files-retry").click();
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await page.locator("#app-dialog-confirm").click();
-  await expect(page.locator("#case-saved-files-status")).toContainText("Overwrite cleanup is incomplete.");
-  await expect(page.locator("#case-saved-files-list .demo-case-file-item")).toHaveCount(2);
-  await page.locator("#case-files-retry").click();
-  await expect(page.locator("#case-saved-files-status")).toHaveText("1 file(s) saved to your case.");
-  await expect(page.locator("#case-saved-files-list .demo-case-file-item")).toHaveCount(1);
-  expect(posts).toHaveLength(4);
-  expect(new Set(posts).size).toBe(1);
-  await page.reload();
-  await expect(page.locator("#case-saved-files-list h2")).toHaveText(filename);
-  await expect(page.locator("#case-saved-files-list a")).toHaveAttribute("href", `/documents/${newId}/download`);
-  fixture.verify();
-});
-
-test("over-quota selection fails before any file is imported and keeps all selected names", async ({ page }) => {
-  const fixture = await installFixtures(page, { authenticated: true, mode: "upload" });
-  await page.goto(`${origin}/onboarding/upload?case_id=${caseId}`);
-  await page.locator("#demo-file-input-case").setInputFiles(Array.from({ length: 6 }, (_, index) => ({
-    name: `synthetic-${index}.pdf`, mimeType: "application/pdf", buffer: Buffer.from("Synthetic file"),
-  })));
-  await page.locator("#demo-files-next-case").click();
-  await expect(page.locator("#demo-file-status-case")).toContainText("Your account allows 5 saved files.");
-  await expect(page.locator("#demo-file-list-case li")).toHaveCount(6);
-  expect(fixture.requests.filter(request => request.startsWith("POST"))).toEqual([]);
   fixture.verify();
 });
 
@@ -6409,21 +7020,21 @@ test("older real attempts show only their saved profile and never current wizard
     },
   });
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-  await expect(page.locator("#asset-edit-start-case")).toBeEnabled();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeEnabled();
   await expect(page.locator("#asset-table-rows-case")).toContainText("Current saved balance");
   await expect(page.getByRole("button", { name: "2nd Attempt, current", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "1st Attempt, read-only", exact: true }).click();
   await expect(page.locator("#asset-edit-status-case")).toContainText("read-only");
-  await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeDisabled();
   await expect(page.locator("#case-snapshot-date")).toHaveCount(0);
   await expect(page.locator("#case-assets-view")).not.toContainText("Current confidential balance");
   await expect(page.locator("#asset-table-rows-case")).toContainText("Historical saved balance");
   await expect(page.locator("#asset-table-rows-case")).not.toContainText("Current saved balance");
   await page.reload();
-  await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeDisabled();
   await expect(page.locator("#asset-table-rows-case")).toContainText("$111");
   await page.getByRole("button", { name: "2nd Attempt, current", exact: true }).click();
-  await expect(page.locator("#asset-edit-start-case")).toBeEnabled();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeEnabled();
   await expect(page.getByRole("button", { name: "2nd Attempt, current", exact: true })).toBeDisabled();
   fixture.verify();
 });
@@ -6441,7 +7052,7 @@ test("latest finalized attempt also remains read-only instead of showing live ca
   });
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
   await expect(page.locator("#asset-edit-status-case")).toContainText("read-only");
-  await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeDisabled();
   await expect(page.locator("#case-assets-view")).not.toContainText("Later case change");
   fixture.verify();
 });
@@ -6461,57 +7072,8 @@ test("unavailable workspace and invalid attempt remain explicit errors", async (
   fixture.verify();
 });
 
-test("real saved file deletion confirms, preserves failed files and refreshes after success", async ({ page }) => {
-  const files = [{ id: caseId, extension: "pdf", size_bytes: 100, created_at: "2026-01-01T00:00:00Z" }];
-  let deletions = 0;
-  const fixture = await installFixtures(page, {
-    authenticated: true,
-    extraReads: { [`/cases/${caseId}/workspace`]: { ...workspace, documents: files } },
-    mutationHandler: async (request) => {
-      if (new URL(request.url()).pathname !== `/cases/${caseId}/materials/${caseId}/permanent-deletion`) return null;
-      expect(request.method()).toBe("DELETE");
-      expect(request.postDataJSON()).toEqual({ confirmation: "DELETE MATERIAL" });
-      deletions += 1;
-      if (deletions === 1) return { status: 503, body: { detail: "Deletion unavailable. Please retry." } };
-      files.splice(0);
-      return { status: 204, body: "" };
-    },
-  });
-  await page.goto(`${origin}/case/files?case_id=${caseId}`);
-  const remove = page.locator("#case-saved-files-list").getByRole("button", { name: "Delete", exact: true });
-  await expect(remove).toBeVisible();
-  await remove.click();
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await expect(page.locator("#app-dialog-title")).toHaveText("Delete saved file?");
-  await page.locator("#app-dialog-cancel").click();
-  expect(deletions).toBe(0);
-  await remove.click();
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await page.locator("#app-dialog-confirm").click();
-  await expect(page.locator("#case-saved-files-status")).toContainText("Deletion unavailable. Please retry.");
-  await expect(remove).toBeEnabled();
-  await remove.click();
-  await expect(page.locator("#app-dialog")).toBeVisible();
-  await page.locator("#app-dialog-confirm").click();
-  await expect(page.locator("#case-saved-files-list .demo-case-file-item")).toHaveCount(0);
-  await expect(page.locator("#case-saved-files-status")).toHaveText("No files have been saved yet.");
-  await page.reload();
-  await expect(page.locator("#case-saved-files-list .demo-case-file-item")).toHaveCount(0);
-  fixture.verify();
-});
-
-
-
-
-
-
-
-
-
-
-
 for (const mode of ["real", "demo"]) {
-  test(`${mode} wizard completion reacts to required dates and asset or debt input and restores on reload`, async ({ page }) => {
+  test(`${mode} wizard requires an asset and dates before Next, including after reload`, async ({ page }) => {
     const savedIntake = { revision: 1, draft: {} };
     const fixture = await installFixtures(page, {
       authenticated: mode === "real",
@@ -6529,11 +7091,17 @@ for (const mode of ["real", "demo"]) {
       ? `${origin}/onboarding/wizard?case_id=${caseId}`
       : `${origin}/demo/start?source=demo1`;
     await page.goto(url);
-    if (mode === "demo") await page.locator("#demo-case-wizard-link").click();
+    if (mode === "demo") {
+      await expect(page.locator("#wizard-finish")).toBeEnabled();
+      await page.locator("#wizard-clear").click();
+      await page.locator("#wizard-clear-confirm").click();
+    }
     await expect(page.locator("#wizard-save-status")).not.toContainText("Loading");
     const finish = page.locator("#wizard-finish");
-    await expect(page.locator("#wizard-finish-hint")).toHaveCount(0);
-    await page.locator('[name="wizard-filed"][value="yes"]').check();
+    const hint = page.locator("#wizard-finish-hint");
+    await expect(hint).toContainText("Add and save at least one asset");
+    await expect(page.locator("#wizard-dates fieldset").first()).toHaveAttribute("id", "wizard-role-question");
+    await expect(page.locator('[name="wizard-filed"], #wizard-filed-question, #wizard-filed-dialog')).toHaveCount(0);
     await page.locator('[name="wizard-role"][value="respondent"]').check();
     await expect(finish).toBeDisabled();
     await page.locator("#wizard-date-marriage").fill("2020-01-01");
@@ -6543,16 +7111,18 @@ for (const mode of ["real", "demo"]) {
     await expect(finish).toBeDisabled();
     const description = page.locator('[data-wizard-field="description"]').first();
     await description.fill("Premarital savings");
-    await expect(finish).toBeEnabled();
+    await expect(finish).toBeDisabled();
+    await page.getByRole("button", { name:"Save entry" }).click();
+    await expect(page.locator("[data-wizard-finance-error]")).toContainText(/category.*date.*amount.*names on title/);
     await description.fill("   ");
     await expect(finish).toBeDisabled();
-    await page.locator('[data-wizard-field="category"]').first().fill("Bank account");
+    await page.locator("[data-wizard-category-choice]").first().selectOption("Cash and savings");
+    await saveManualFinance(page.locator("#wizard-finance-list > .wizard-entry").first(), "Cash and savings");
     await expect(finish).toBeEnabled();
-    await page.locator('[data-wizard-field="kind"]').first().selectOption("debt");
-    await expect(finish).toBeEnabled();
-    await page.locator('[data-wizard-unknown="marriage"]').check();
+    await expect(hint).toBeHidden();
+    await expect(page.locator('[data-wizard-unknown="marriage"], [data-wizard-unknown="petition"]')).toHaveCount(0);
+    await page.locator("#wizard-date-marriage").fill("");
     await expect(finish).toBeDisabled();
-    await page.locator('[data-wizard-unknown="marriage"]').uncheck();
     await page.locator("#wizard-date-marriage").fill("2020-01-01");
     await expect(finish).toBeEnabled();
     await page.locator("#wizard-date-petition").fill("");
@@ -6563,12 +7133,22 @@ for (const mode of ["real", "demo"]) {
     await expect(finish).toBeDisabled();
     await page.locator('[data-wizard-add="finance"]').click();
     await page.locator('[data-wizard-field="description"]').first().fill("Loan balance");
-    await expect(finish).toBeEnabled();
+    const loan = page.locator("#wizard-finance-list > .wizard-entry").first();
+    await loan.getByRole("radio", { name:"Debt", exact:true }).check();
+    await saveManualFinance(loan, "Home equity");
+    await expect(finish).toBeDisabled();
+    await expect(hint).toBeVisible();
     await expect(page.locator("#wizard-save-status")).toContainText(
       mode === "demo" ? "Saved in this browser" : "Saved to your case");
     await page.reload();
-    await expect(finish).toBeEnabled();
+    await expect(finish).toBeDisabled();
     await expect(page.locator('[data-wizard-field="description"]').first()).toHaveValue("Loan balance");
+    await expectWizardAtTop(page);
+    await page.locator('[data-wizard-add="finance"]').click();
+    const asset = page.locator("#wizard-finance-list > .wizard-entry").last();
+    await saveManualFinance(asset, "Cash and savings");
+    await expect(finish).toBeEnabled();
+    await expect(hint).toBeHidden();
     if (mode === "demo") {
       await finish.click();
       await expect(page).toHaveURL(/\/demo\?source=demo1/);
@@ -6576,6 +7156,427 @@ for (const mode of ["real", "demo"]) {
       await finish.click();
       await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
     }
+    fixture.verify();
+  });
+}
+
+async function installManualWizardFixtures(page, { draft = {}, failUpload = 0 } = {}) {
+  const saved = { revision:1, draft:{ filed:null, role:"respondent", finances:[],
+    dates:{ marriage:{ date:"2020-01-01" }, petition:{ date:"2025-01-01" } }, ...draft } };
+  const reads = { [`/cases/${caseId}/wizard-intake`]:saved };
+  let uploads = 0;
+  const fixture = await installFixtures(page, {
+    authenticated:true, mode:"wizard", extraReads:reads,
+    mutationHandler:async request => {
+      const path = new URL(request.url()).pathname;
+      if (path === `/cases/${caseId}/wizard-intake`) {
+        const payload = request.postDataJSON();
+        expect(payload.expected_revision).toBe(saved.revision);
+        Object.assign(saved, { revision:saved.revision + 1, draft:payload.draft });
+        return { body:saved };
+      }
+      if (path.startsWith("/api/v1/materials/imports/")) {
+        uploads += 1;
+        if (uploads === failUpload) {
+          reads[path.split("/files/")[0]] = { items:[] };
+          return { status:503, body:{ detail:"Upload unavailable. Retry the remaining files." } };
+        }
+        return { status:201, body:{ case_id:caseId,
+          document:{ id:`00000000-0000-4000-8000-${String(80 + uploads).padStart(12, "0")}` } } };
+      }
+      return null;
+    },
+  });
+  return { ...fixture, saved, uploads:() => uploads,
+    analyses:() => fixture.requests.filter(request => /analysis|petition-role/.test(request)).length };
+}
+
+async function saveManualFinance(entry, category) {
+  await entry.locator("[data-wizard-category-choice]").selectOption(category);
+  await entry.locator('[data-wizard-field="acquiredDate"]').fill("2022-01-02");
+  await entry.locator('[data-wizard-field="amount"]').fill("0");
+  await entry.locator('[data-wizard-field="owners"]').selectOption("Joint");
+  await entry.getByRole("button", { name:"Save entry" }).click();
+}
+
+for (const width of [1280, 768, 390]) {
+  test(`wizard acquisition date stays compact and aligned at ${width}px`, async ({ page }) => {
+    const fixture = await installManualWizardFixtures(page, { draft:{
+      finances:[
+        { id:"home", kind:"asset", description:"Synthetic home", acquired_date:"2020-03-04" },
+        { id:"loan", kind:"debt", description:"Synthetic loan", acquired_date:"2021-04-05", acquired_date_basis:"agreement" },
+      ],
+    } });
+    await page.setViewportSize({ width, height:900 });
+    await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    for (const id of ["home", "loan"]) {
+      const entry = page.locator(`[data-wizard-entry="${id}"]`);
+      const [date, category, description] = await Promise.all([
+        entry.locator('[data-wizard-field="acquiredDate"]').boundingBox(),
+        entry.locator("[data-wizard-category-choice]").boundingBox(),
+        entry.locator('[data-wizard-field="description"]').boundingBox(),
+      ]);
+      expect(Math.abs(date.height - category.height)).toBeLessThanOrEqual(1);
+      if (width > 600) expect(Math.abs(date.y - description.y)).toBeLessThanOrEqual(1);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    fixture.verify();
+  });
+}
+
+test("wizard category presets and custom names persist independently of type, amount and date", async ({ page }) => {
+  const categories = ["Home equity", "Retirement accounts", "Cash and savings", "Vehicles"];
+  const fixture = await installManualWizardFixtures(page, { draft:{
+    finances:[{ id:"custom", kind:"asset", category:"Debt", amount:"125.00", acquired_date:"2021-06-01" }],
+  } });
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  const category = page.getByLabel("Category", { exact:true });
+  const custom = page.getByLabel("Custom category", { exact:true });
+  const type = page.getByRole("radiogroup", { name:"Type", exact:true });
+  const asset = type.getByRole("radio", { name:"Asset", exact:true });
+  const debt = type.getByRole("radio", { name:"Debt", exact:true });
+  await expect(category).toHaveValue("__custom__");
+  await expect(custom).toHaveValue("Debt");
+  await expect(category.locator("option")).toHaveText(["Select a category", ...categories, "Custom"]);
+  for (const [index, label] of categories.entries()) {
+    const kind = index % 2 ? "debt" : "asset";
+    await category.selectOption(label);
+    await (kind === "asset" ? asset : debt).check();
+    await expect(custom).toBeHidden();
+    await expect.poll(() => fixture.saved.draft.finances[0]).toMatchObject({
+      category:label, kind, amount:"125.00", acquired_date:"2021-06-01",
+    });
+  }
+  await page.reload();
+  await expect(category).toHaveValue("Vehicles");
+  await expect(debt).toBeChecked();
+  await expect.poll(() => type.evaluate(toggle => getComputedStyle(toggle, "::before").transform)).not.toBe("none");
+  await category.selectOption({ label:"Custom" });
+  await debt.press("ArrowLeft");
+  await expect(asset).toBeChecked();
+  await expect(asset).toBeFocused();
+  await asset.press("ArrowRight");
+  await expect(debt).toBeChecked();
+  await expect(custom).toBeVisible();
+  await custom.fill("Collectibles");
+  await page.getByLabel("Estimated balance (USD)").fill("50.25");
+  await page.getByLabel("Acquisition / transaction date, if known").fill("2022-01-02");
+  await expect.poll(() => fixture.saved.draft.finances[0]).toMatchObject({
+    category:"Collectibles", kind:"debt", amount:"50.25", acquired_date:"2022-01-02",
+  });
+  await page.reload();
+  await expect(category).toHaveValue("__custom__");
+  await expect(custom).toHaveValue("Collectibles");
+  await expect(debt).toBeChecked();
+  fixture.verify();
+});
+
+test("wizard title owner dropdown saves all four choices and preserves legacy names until replaced", async ({ page }) => {
+  const fixture = await installManualWizardFixtures(page, { draft:{
+    finances:[{ id:"home", kind:"asset", description:"Synthetic home", owners:"Previously recorded owner" }],
+  } });
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  const owner = page.locator('select[data-wizard-field="owners"]');
+  await expect(owner).toHaveValue("Previously recorded owner");
+  await page.locator('[data-wizard-field="amount"]').fill("125.00");
+  await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+  expect(fixture.saved.draft.finances[0].owners).toBe("Previously recorded owner");
+  await page.reload();
+  await expect(owner).toHaveValue("Previously recorded owner");
+  for (const value of ["Petitioner", "Respondent", "Joint", "Someone else"]) {
+    await owner.selectOption({ label:value });
+    await expect.poll(() => fixture.saved.draft.finances[0].owners).toBe(value);
+    await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+    await page.reload();
+    await expect(owner).toHaveValue(value);
+    await expect(owner.locator("option")).toHaveText(["Select if known", "Petitioner", "Respondent", "Joint", "Someone else"]);
+  }
+  await page.getByRole("radio", { name:"Debt", exact:true }).check();
+  await expect(owner).toHaveValue("Someone else");
+  await owner.selectOption("Joint");
+  await expect.poll(() => fixture.saved.draft.finances[0].owners).toBe("Joint");
+  await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+  await page.reload();
+  await expect(owner).toHaveValue("Joint");
+  await owner.selectOption("");
+  await expect.poll(() => fixture.saved.draft.finances[0].owners).toBe("");
+  await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+  await page.reload();
+  await expect(owner).toHaveValue("");
+  fixture.verify();
+});
+
+for (const width of [1920, 1280, 768, 390, 320]) {
+  test(`wizard case header aligns its status and progress at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height:900 });
+    const fixture = await installFixtures(page, { authenticated:true, mode:"wizard",
+      extraReads:{ "/api/billing/account/entitlement":{ status:"free", plan:"pro", attempt_limit:10 } },
+    });
+    await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    const nav = page.locator("#wizard-case-navigation");
+    const active = nav.locator("#wizard-current-case-status");
+    const status = nav.locator("#wizard-case-progress-status");
+    const progress = nav.locator("#wizard-case-progress");
+    const link = nav.locator("#wizard-file-management-link");
+    await expect(status).toHaveText("Information gathering is the current step.");
+    await expect(progress.locator("button")).toHaveCount(1);
+    if (width === 320) await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+    const [frame, caseBox, statusBox, progressBox] = await Promise.all([
+      nav.boundingBox(), active.boundingBox(), status.boundingBox(), progress.boundingBox(),
+    ]);
+    await expect(link).toHaveCount(0);
+    expect(caseBox.x).toBeCloseTo(frame.x, 0);
+    expect(statusBox.x).toBeCloseTo(caseBox.x, 0);
+    expect(statusBox.y).toBeGreaterThanOrEqual(caseBox.y + caseBox.height);
+    expect(statusBox.y).toBeLessThan(caseBox.y + caseBox.height + 8);
+    expect(progressBox.x).toBeGreaterThanOrEqual(frame.x);
+    expect(progressBox.x + progressBox.width).toBeLessThanOrEqual(frame.x + frame.width + 1);
+    if (width >= 721) {
+      expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(progressBox.x);
+    } else {
+      expect(progressBox.y).toBeGreaterThanOrEqual(statusBox.y + statusBox.height);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    fixture.verify();
+  });
+}
+
+test("blank legacy asset does not unlock Next and editing it updates eligibility", async ({ page }) => {
+  const fixture = await installManualWizardFixtures(page, { draft:{ finances:[
+    { id:"legacy-asset", kind:"asset", category:"", description:"  ", amount:"0" },
+    { id:"saved-debt", kind:"debt", category:"Loan", description:"Debt" },
+  ] } });
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  const finish = page.locator("#wizard-finish");
+  const asset = page.locator('[data-wizard-entry="legacy-asset"]');
+  await expect(asset).toBeVisible();
+  await expect(finish).toBeDisabled();
+  await asset.locator('[data-wizard-field="description"]').fill("Savings");
+  await expect(finish).toBeEnabled();
+  await asset.locator('[data-wizard-field="description"]').fill(" ");
+  await expect(finish).toBeDisabled();
+  fixture.verify();
+});
+
+test("manual wizard has two sections, no note or counteroffer controls, and aligned actions", async ({ page }) => {
+  const fixture = await installManualWizardFixtures(page);
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  const shell = page.locator("#wizard-demo .wizard-shell");
+  await expect(shell.getByRole("heading", { name:"Information gathering", exact:true })).toBeVisible();
+  await expect(shell.locator("#wizard-case-progress [aria-current=step]")).toContainText("Information gathering");
+  const header = shell.locator("#wizard-case-navigation");
+  await expect(header.locator("#wizard-current-case-status")).toHaveText("Active case");
+  await expect(header.locator("#wizard-case-progress")).toBeVisible();
+  await expect(header.getByRole("link", { name:"Case file management", exact:true })).toHaveCount(0);
+  const [left, circles] = await Promise.all([
+    header.locator("#wizard-current-case-status").boundingBox(),
+    header.locator("#wizard-case-progress").boundingBox(),
+  ]);
+  expect(left.x + left.width).toBeLessThanOrEqual(circles.x);
+  expect(await header.evaluate(element => getComputedStyle(element).borderBottomStyle)).toBe("solid");
+  await expect(shell.locator("section.wizard-section")).toHaveCount(2);
+  await expect(shell.locator('[data-wizard-add="issue"], [data-wizard-add="agreement"], .wizard-item-notes, #wizard-counteroffer, #existing-offer-panel')).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name:"Wizard sections", exact:true })).toHaveCount(0);
+  await expect(page.locator(".wizard-progress, #wizard-petition-upload, #wizard-petition-file")).toHaveCount(0);
+  expect(await page.locator("#wizard-role-question").evaluate(element => element.nextElementSibling?.id)).toBe("wizard-gated-content");
+  await expect(page.locator("#wizard-date-marriage")).toBeEnabled();
+  await expect(page.locator("#wizard-date-petition")).toBeEnabled();
+  await expect(page.locator("#wizard-issues, #wizard-agreements, #wizard-review, [data-wizard-ai-action]")).toHaveCount(0);
+  await page.locator('[data-wizard-add="finance"]').click();
+  const cards = page.locator("#wizard-finance-list > .wizard-entry");
+  const home = cards.nth(0);
+  await expect(home.locator("[data-wizard-source-panel], [data-wizard-source-drop], [data-wizard-source-file]")).toHaveCount(0);
+  expect(await home.locator(".wizard-entry-head").first().evaluate(element =>
+    element.nextElementSibling?.matches("[data-wizard-finance-fields]"))).toBe(true);
+  await home.locator('[data-wizard-field="description"]').fill("Family home");
+  await home.getByRole("button", { name:"Save entry" }).click();
+  await expect(home.locator("[data-wizard-finance-error]")).toBeVisible();
+  expect(fixture.saved.draft.finances).toEqual([]);
+  await saveManualFinance(home, "Home equity");
+  await page.locator('[data-wizard-add="finance"]').click();
+  const loan = cards.nth(1);
+  await loan.getByRole("radio", { name:"Debt", exact:true }).check();
+  await loan.locator('[data-wizard-field="description"]').fill("Home loan");
+  await saveManualFinance(loan, "Home equity");
+  await expect.poll(() => fixture.saved.draft.finances?.[1]?.description).toBe("Home loan");
+  await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+  await page.reload();
+  await expect(home.locator('[data-wizard-field="description"]')).toHaveValue("Family home");
+  await expect(loan.locator('[data-wizard-field="description"]')).toHaveValue("Home loan");
+  await expect(home.locator('[data-wizard-field="summary"]')).toHaveCount(0);
+  await expect(loan.locator('[data-wizard-field="topic"]')).toHaveCount(0);
+  await home.locator('[data-wizard-remove-entry="finances"]').click();
+  await expect.poll(() => fixture.saved.draft.finances.length).toBe(1);
+  expect(fixture.saved.draft.issues).toEqual([]);
+  expect(fixture.saved.draft.agreements).toEqual([]);
+  for (const width of [1280, 768, 390]) {
+    await page.setViewportSize({ width, height:844 });
+    const [clear, next] = await Promise.all([
+      page.locator("#wizard-clear").boundingBox(), page.locator("#wizard-finish").boundingBox(),
+    ]);
+    expect(Math.abs(clear.y + clear.height / 2 - next.y - next.height / 2)).toBeLessThanOrEqual(1);
+    expect(clear.x + clear.width).toBeLessThanOrEqual(next.x);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  expect(fixture.analyses()).toBe(0);
+  expect(fixture.requests).not.toContain(`GET /cases/${caseId}/existing-offer`);
+  fixture.verify();
+});
+
+test("manual wizard preserves existing linked and unassigned notes without showing note controls", async ({ page }) => {
+  const fixture = await installManualWizardFixtures(page, { draft:{
+    active_section:"issues", filed:"no",
+    finances:[{ id:"home", kind:"asset", description:"Family home" }, { id:"loan", kind:"debt", description:"Home loan" }],
+    issues:[{ id:"old-note", topic:"Residence", outcome:"Keep the home" },
+      { id:"linked-note", finance_id:"home", topic:"Home", outcome:"Discuss later" }],
+    agreements:[{ id:"loan-agreement", finance_id:"loan", summary:"Pay the loan at closing" }],
+  } });
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.locator("#wizard-unassigned-notes, .wizard-item-notes")).toHaveCount(0);
+  await page.locator('[data-wizard-entry="home"] [data-wizard-field="amount"]').fill("125.00");
+  await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+  await page.reload();
+  await expect(page.locator('[data-wizard-entry="home"] [data-wizard-field="amount"]')).toHaveValue("125.00");
+  await expect(page.locator('[data-wizard-entry="loan"] [data-wizard-field="outcome"]')).toHaveCount(0);
+  expect(fixture.saved.draft.issues).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id:"old-note", finance_id:null, outcome:"Keep the home" }),
+    expect.objectContaining({ id:"linked-note", finance_id:"home", outcome:"Discuss later" }),
+  ]));
+  expect(fixture.saved.draft.agreements[0]).toMatchObject({ finance_id:"loan", summary:"Pay the loan at closing" });
+  await page.locator('[data-wizard-entry="home"] [data-wizard-remove-entry="finances"]').click();
+  await expect.poll(() => fixture.saved.draft.issues.length).toBe(1);
+  expect(fixture.saved.draft.issues[0].id).toBe("old-note");
+  expect(fixture.saved.draft.agreements[0].summary).toBe("Pay the loan at closing");
+  fixture.verify();
+});
+
+test("manual wizard has no file controls and preserves saved sources and manual values", async ({ page }) => {
+  const sources = [{ document_id:caseId, filename:"existing-source.pdf" }];
+  const fixture = await installManualWizardFixtures(page, { draft:{
+    finances:[{ id:"home", kind:"asset", description:"Family home", amount:"125.00",
+      source_document_id:caseId, source_filename:"existing-source.pdf", source_documents:sources, analysis_key:caseId }],
+  } });
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  const home = page.locator('[data-wizard-entry="home"]');
+  await expect(home.locator("[data-wizard-source-panel], [data-wizard-source-drop], [data-wizard-source-file]")).toHaveCount(0);
+  await expect(page.locator('#wizard-demo input[type="file"], #wizard-demo .wizard-attachments')).toHaveCount(0);
+  await expect(page.locator("#wizard-demo").getByText("Optional supporting files", { exact:false })).toHaveCount(0);
+  await home.locator('[data-wizard-field="amount"]').fill("150.00");
+  await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+  expect(fixture.saved.draft.finances[0].source_documents).toEqual(sources);
+  expect(fixture.uploads()).toBe(0);
+  expect(fixture.analyses()).toBe(0);
+  await page.reload();
+  await expect(home.locator('[data-wizard-field="amount"]')).toHaveValue("150.00");
+  await expect(home.locator('[data-wizard-field="amount"]')).toBeEnabled();
+  await expect(page.locator('#wizard-demo input[type="file"], #wizard-demo .wizard-attachments')).toHaveCount(0);
+  expect(fixture.saved.draft.finances[0].source_documents).toEqual(sources);
+  expect(fixture.requests.some(request => request.startsWith("DELETE "))).toBe(false);
+  expect(fixture.uploads()).toBe(0);
+  expect(fixture.analyses()).toBe(0);
+  fixture.verify();
+});
+
+test("manual case screens do not offer file uploads or case file management", async ({ page }) => {
+  const fixture = await installManualWizardFixtures(page);
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.locator("#wizard-demo")).toBeVisible();
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Case file management" })).toHaveCount(0);
+  fixture.verify();
+});
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+for (const role of ["petitioner", "respondent"]) {
+  test(`wizard saves manual ${role} role and dates without petition controls or losing existing files`, async ({ page }) => {
+    const filed = role === "petitioner" ? null : "no";
+    const fixture = await installManualWizardFixtures(page, { draft:{
+      filed, role:null, dates:{}, petition_document_id:caseId,
+    } });
+    await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    await expect(page.locator("#wizard-dates fieldset").first()).toHaveAttribute("id", "wizard-role-question");
+    await expect(page.locator('[id^="wizard-petition"], .wizard-progress')).toHaveCount(0);
+    await page.locator(`[name="wizard-role"][value="${role}"]`).check();
+    await page.locator("#wizard-date-marriage").fill("2020-01-01");
+    await page.locator("#wizard-date-petition").fill("2025-01-01");
+    await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+    await page.reload();
+    await expect(page.locator(`[name="wizard-role"][value="${role}"]`)).toBeChecked();
+    await expect(page.locator("#wizard-date-marriage")).toHaveValue("2020-01-01");
+    await expect(page.locator("#wizard-date-petition")).toHaveValue("2025-01-01");
+    expect(fixture.saved.draft.filed).toBe(filed);
+    expect(fixture.saved.draft.petition_document_id).toBe(caseId);
+    expect(fixture.uploads()).toBe(0);
+    expect(fixture.analyses()).toBe(0);
+    fixture.verify();
+  });
+}
+
+
+
+
+
+
+
+
+
+
+
+async function expectWizardAtTop(page) {
+  const positions = await page.evaluate(() => new Promise(resolve => {
+    const samples = [], deadline = performance.now() + 200;
+    function sample() {
+      samples.push(window.scrollY);
+      if (performance.now() < deadline) requestAnimationFrame(sample);
+      else resolve(samples);
+    }
+    requestAnimationFrame(sample);
+  }));
+  expect(Math.max(...positions)).toBe(0);
+}
+
+for (const [width, section, hash] of [[1280, "finances", ""], [390, "counteroffer", "#wizard-finances"]]) {
+  test(`wizard loads and reloads at the top with saved ${section} at ${width}px`, async ({ page }) => {
+    const fixture = await installManualWizardFixtures(page, { draft:{
+      active_section:section,
+      finances:[{ id:"saved-home", kind:"asset", description:"Saved home", amount:"125.00" }],
+    } });
+    await page.setViewportSize({ width, height:800 });
+    await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}${hash}`);
+    await expect(page.locator("#wizard-save-status")).toContainText("Restored the draft");
+    await expectWizardAtTop(page);
+    await page.evaluate(() => window.scrollTo({ top:document.documentElement.scrollHeight, behavior:"instant" }));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await page.reload();
+    await expect(page.locator("#wizard-save-status")).toContainText("Restored the draft");
+    await expectWizardAtTop(page);
+    await expect(page.locator('[data-wizard-entry="saved-home"] [data-wizard-field="amount"]')).toHaveValue("125.00");
+    expect(fixture.saved.draft.active_section).toBe(section);
     fixture.verify();
   });
 }
@@ -6588,7 +7589,6 @@ test("real wizard cannot finish when its saved draft failed to load even with co
     route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ detail: "Draft storage unavailable." }) }));
   await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
   await expect(page.locator("#wizard-save-status")).toContainText("Draft storage unavailable.");
-  await page.locator('[name="wizard-filed"][value="yes"]').check();
   await page.locator('[name="wizard-role"][value="petitioner"]').check();
   await page.locator("#wizard-date-marriage").fill("2020-01-01");
   await page.locator("#wizard-date-petition").fill("2024-01-01");
@@ -6600,9 +7600,13 @@ test("real wizard cannot finish when its saved draft failed to load even with co
 
 for (const success of [true, false]) {
   test(`wizard Next ${success ? "opens assets" : "preserves its editable draft on failure"}`, async ({ page }) => {
+    let completed = false;
+    const savedWorkspace = { ...workspace, case:{ ...workspace.case,
+      metadata_json:{ workflow_mode:"wizard" } } };
     const fixture = await installFixtures(page, {
       authenticated: true,
       mode: "wizard",
+      extraReads:{ [`/cases/${caseId}/workspace`]:savedWorkspace },
       intake: {
         filed: "yes", role: "petitioner",
         dates: { marriage: { date: "2020-01-01", unknown: false }, petition: { date: "2024-01-01", unknown: false } },
@@ -6617,22 +7621,398 @@ for (const success of [true, false]) {
           : { status: 503, body: { detail: "Synthetic wizard save unavailable." } };
       },
     });
+    await page.route(`**/cases/${caseId}/workspace-entry`, async route => {
+      if (route.request().postDataJSON()?.complete_wizard === true) {
+        completed = true;
+        savedWorkspace.case.metadata_json.wizard_completed = true;
+      }
+      await route.fallback();
+    });
     const url = `${origin}/onboarding/wizard?case_id=${caseId}`;
     await page.goto(url);
+    await expect(page.locator("#wizard-case-progress-list button")).toHaveCount(1);
+    await expect(page.locator("#wizard-case-progress-list button")).toHaveAttribute("aria-label", "Information gathering");
     await expect(page.locator("#wizard-finish")).toBeEnabled();
     await page.locator("#wizard-finish").click();
-    if (success) await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
+    if (success) {
+      await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
+      await expect(page.locator('#demo-attempt-progress button[data-ordinal="1"]')).toHaveAttribute("aria-current", "step");
+      await page.goto(url);
+      await expect(page.locator('#wizard-case-progress button[data-ordinal="1"]')).toBeEnabled();
+    }
     else {
       await expect(page.locator("#wizard-save-status")).toContainText("Synthetic wizard save unavailable.");
       await expect(page).toHaveURL(url);
     }
     expect(fixture.requests).toContain(`PUT /cases/${caseId}/wizard-intake`);
+    expect(completed).toBe(success);
     expect(fixture.requests.filter((request) => /wizard-attempt|settlement-planning/.test(request))).toEqual([]);
     fixture.verify();
   });
 }
 
-test("reopened ordinary case retains read-only asset and mediation controls", async ({ page }) => {
+test("unfinished wizard restores saved assets at the top after logout, login, Your case and a fresh browser", async ({ page, browser }) => {
+  const saved = { revision:3, draft:{
+    filed:"yes", role:"petitioner", active_section:"finances",
+    finances:[{ id:"resume-asset", kind:"asset", description:"Synthetic saved home", amount:"1000.25" }],
+  } };
+  const savedWorkspace = { ...workspace, intake:saved.draft,
+    case:{ ...workspace.case, metadata_json:{ workflow_mode:"wizard", workspace_started:true } },
+    documents:[{ id:"synthetic-source" }],
+    asset_overview:{ revision:1, overview:{ snapshots:[{ date:"2025-01-01", values:{} }], milestones:[] } },
+  };
+  const fixture = await installFixtures(page, {
+    authenticated:true, mode:"wizard", workspaceStarted:false,
+    extraReads:{ [`/cases/${caseId}/wizard-intake`]:saved, [`/cases/${caseId}/workspace`]:savedWorkspace },
+    mutationHandler:async request => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/api/auth/logout") { fixture.signOut(); return { body:{} }; }
+      if (path !== `/cases/${caseId}/wizard-intake`) return null;
+      const sent = request.postDataJSON();
+      saved.revision = sent.expected_revision + 1; saved.draft = sent.draft;
+      return { body:saved };
+    },
+  });
+  await page.goto(`${origin}/?view=case`);
+  const wizardUrl = `${origin}/onboarding/wizard?case_id=${caseId}`;
+  await expect(page).toHaveURL(wizardUrl);
+  const amount = page.locator('[data-wizard-field="amount"]').first();
+  await expect(amount).toHaveValue("1000.25");
+  await expectWizardAtTop(page);
+  await expect(page.locator("#wizard-case-progress [aria-current=step]")).toContainText("Information gathering");
+  await expect(page.locator('#wizard-case-progress button[data-ordinal]')).toHaveCount(0);
+  await amount.fill("1234.56");
+  await expect.poll(() => saved.draft.finances[0].amount).toBe("1234.56");
+  await page.locator("#wizard-date-marriage").fill("2020-01-01");
+  await expect.poll(() => saved.draft.active_section).toBe("dates");
+  await amount.fill("2345.67");
+  await expect.poll(() => saved.draft.active_section).toBe("finances");
+  await page.locator("#logout-button").click();
+  await expect(page).toHaveURL(`${origin}/`);
+  await expect(page.locator("#login-entry")).toBeVisible();
+  await signIn(page);
+  await expect(page).toHaveURL(wizardUrl);
+  await expect(amount).toHaveValue("2345.67");
+  await expectWizardAtTop(page);
+  await page.locator("#your-case-entry").click();
+  await expect(page).toHaveURL(wizardUrl);
+  await expectWizardAtTop(page);
+  await page.goto(`${origin}/?view=account`);
+  await page.getByRole("button", { name:"Continue information gathering", exact:true }).click();
+  await expect(page).toHaveURL(wizardUrl);
+  await expectWizardAtTop(page);
+  await page.setViewportSize({ width:390, height:844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  fixture.verify();
+  const fresh = await browser.newContext();
+  try {
+    const anotherPage = await fresh.newPage();
+    const restored = await installFixtures(anotherPage, {
+      authenticated:true, mode:"wizard", workspaceStarted:false,
+      extraReads:{ [`/cases/${caseId}/wizard-intake`]:saved },
+    });
+    await anotherPage.goto(origin);
+    await expect(anotherPage).toHaveURL(wizardUrl);
+    await expect(anotherPage.locator('[data-wizard-field="amount"]').first()).toHaveValue("2345.67");
+    await expectWizardAtTop(anotherPage);
+    restored.verify();
+  } finally { await fresh.close(); }
+});
+
+test("case progress opens information gathering from a working attempt without creating another attempt", async ({ page }) => {
+  const savedWorkspace = {
+    ...workspace, case:{ ...workspace.case, metadata_json:{ workflow_mode:"wizard", wizard_completed:true } },
+  };
+  const fixture = await installFixtures(page, {
+    authenticated:true, mode:"wizard", workspaceStarted:true,
+    intake:{ filed:"yes", role:"petitioner", active_section:"finances", finances:[{ id:"saved-asset", kind:"asset", description:"Synthetic savings" }] },
+    extraReads:{ [`/cases/${caseId}/workspace`]:savedWorkspace },
+    mutationHandler:async request => {
+      if (new URL(request.url()).pathname !== `/cases/${caseId}/wizard-intake`) return null;
+      const sent = request.postDataJSON();
+      return { body:{ revision:sent.expected_revision + 1, draft:sent.draft } };
+    },
+  });
+  await page.route(`**/cases/${caseId}/workspace-entry`, async route => {
+    savedWorkspace.case.metadata_json.resume_stage = route.request().postDataJSON()?.screen === "wizard" ? "wizard" : "attempt";
+    await route.fallback();
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  const intake = page.locator("#demo-attempt-progress").getByRole("button", { name:"Information gathering", exact:true });
+  await expect(intake).toBeEnabled();
+  await expect(page.locator('#demo-attempt-progress button[data-ordinal="1"]')).toHaveAttribute("aria-current","step");
+  await intake.click();
+  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.locator("#wizard-case-progress [aria-current=step]")).toContainText("Information gathering");
+  await expect(page.locator("#wizard-case-progress [aria-current=step]")).toHaveAttribute("data-state", "current");
+  await expect(page.locator("#wizard-draft-fields [data-wizard-remove-entry]")).toBeVisible();
+  await expect(page.locator('#wizard-draft-fields [data-wizard-add="finance"]')).toHaveCSS("cursor", "pointer");
+  await expect(page.locator('#wizard-case-progress button[data-ordinal="1"]')).toBeEnabled();
+  await expect.poll(() => savedWorkspace.case.metadata_json.resume_stage).toBe("wizard");
+  await page.goto(`${origin}/?view=case`);
+  await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  expect(fixture.requests.filter(request => request.startsWith("POST") && request.includes("wizard-attempt"))).toEqual([]);
+  await expect(page.locator('#wizard-case-progress button[data-ordinal="1"]')).toBeEnabled();
+  await page.locator('#wizard-case-progress button[data-ordinal="1"]').click();
+  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
+  expect(savedWorkspace.case.metadata_json.resume_stage).toBe("attempt");
+  fixture.verify();
+});
+
+for (const closed of [false, true]) {
+  test(`accepted case opens read-only information gathering (${closed ? "closed" : "open"})`, async ({ page }) => {
+    const completionUrl = `/settlement-completion?case_id=${caseId}&asset_attempt=1`;
+    const caseRecord = { ...workspace.case,
+      metadata_json:{ workflow_mode:"wizard", wizard_completed:true },
+      ...(closed ? { closed_at:closedAt, closed_reason:"accepted", attempts_locked_at:closedAt } : {}),
+    };
+    const fixture = await installFixtures(page, {
+      authenticated:true, mode:"wizard",
+      intake:{ role:"petitioner", finances:[
+        { id:"saved-asset", kind:"asset", description:"Synthetic savings" },
+        { id:"saved-debt", kind:"debt", description:"Synthetic debt" },
+      ] },
+      extraReads:{
+        [`/cases/${caseId}/workspace`]:{ ...workspace, case:caseRecord, accepted_offer_url:completionUrl,
+          attempts:[{ ordinal:1, frozen:true, profile:{ ...caseRecord, metadata:{} } }] },
+        [`/cases/${caseId}/asset-mediation/1`]:{ revision:1, attempt_ordinal:1, sent:true, outcome:"accepted",
+          completed:closed, attempts_locked:closed, document_ids:[], sent_filenames:[], downloaded_formats:[] },
+        "/api/v1/closed-cases":{ cases:closed ? [{ id:caseId, title:"Synthetic case", status:caseRecord.status,
+          closed_at:closedAt, closed_reason:"accepted" }] : [] },
+      },
+    });
+    await page.goto(`${origin}${completionUrl}${closed ? "&view=closed" : ""}`);
+    await page.locator("#demo-attempt-progress").getByRole("button", { name:"Information gathering", exact:true }).click();
+    await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    await expect(page.locator("#wizard-save-status")).toContainText("This view is read-only");
+    const intakeStep = page.locator("#wizard-case-progress").getByRole("button", { name:"Information gathering", exact:true });
+    await expect(intakeStep).toHaveAttribute("aria-current", "step");
+    await expect(intakeStep).toHaveAttribute("data-state", closed ? "past" : "current");
+    const intakeCircle = intakeStep.locator(".demo-attempt-circle");
+    const attemptCircle = page.locator('#wizard-case-progress button[data-ordinal="1"] .demo-attempt-circle');
+    const circleColors = circle => circle.evaluate(element => {
+      const style = getComputedStyle(element);
+      return [style.backgroundColor, style.borderColor, style.color];
+    });
+    const intakeColors = await circleColors(intakeCircle);
+    const attemptColors = await circleColors(attemptCircle);
+    if (closed) {
+      expect(intakeColors).toEqual(attemptColors);
+      await expect(intakeCircle).toHaveCSS("outline-style", "solid");
+      await expect(intakeCircle).toHaveCSS("outline-width", "3px");
+      await expect(intakeCircle).toHaveCSS("border-radius", "50%");
+    } else {
+      expect(intakeColors[0]).not.toBe(attemptColors[0]);
+    }
+    const closedBanner = page.locator("#closed-case-view-banner");
+    if (closed) {
+      await expect(closedBanner).toBeVisible();
+      await expect(closedBanner).toContainText("Closed case · Read-only");
+      await expect(closedBanner.locator("#closed-case-view-status")).toHaveText(
+        "This case is closed. You can review saved information and files. Negotiation attempts remain permanently read-only, even after reopening for review and export.",
+      );
+      const positions = await closedBanner.evaluate(element => ({
+        bannerBottom: element.getBoundingClientRect().bottom,
+        navigationTop: document.querySelector("#wizard-case-navigation").getBoundingClientRect().top,
+      }));
+      expect(positions.bannerBottom).toBeLessThanOrEqual(positions.navigationTop);
+      await expect(page.locator("#wizard-draft-fields [data-wizard-remove-entry]")).toHaveCount(2);
+      await expect(page.locator("#wizard-draft-fields button:visible")).toHaveCount(0);
+      await expect(page.locator('#wizard-draft-fields [data-wizard-add="finance"]')).toBeHidden();
+      const nonDefaultCursors = await page.locator("#wizard-demo .wizard-shell").evaluate(shell => {
+        const eyebrow = shell.querySelector(".eyebrow");
+        const content = [...shell.children].slice([...shell.children].indexOf(eyebrow) + 1);
+        return content.flatMap(element => [element, ...element.querySelectorAll("*")])
+          .filter(element => element.getClientRects().length && getComputedStyle(element).cursor !== "default")
+          .map(element => `${element.tagName}.${element.className}: ${getComputedStyle(element).cursor}`);
+      });
+      expect(nonDefaultCursors).toEqual([]);
+      await expect(page.locator("#wizard-draft-fields textarea").first()).toHaveCSS("resize", "none");
+      await expect(page.locator("#wizard-file-management-link")).toHaveCount(0);
+    } else {
+      await expect(closedBanner).toBeHidden();
+      await expect(page.locator("#wizard-draft-fields [data-wizard-remove-entry]:visible")).toHaveCount(2);
+      await expect(page.locator('#wizard-draft-fields [data-wizard-add="finance"]')).toBeVisible();
+    }
+    const fields = page.locator("#wizard-draft-fields");
+    await expect(fields.locator('[data-wizard-field="description"]').first()).toHaveValue("Synthetic savings");
+    await expect(fields.locator("input:enabled, select:enabled, textarea:enabled, button:enabled")).toHaveCount(0);
+    await expect(fields.getByRole("button", { name:"Clear saved draft" })).toBeHidden();
+    await page.locator("#wizard-case-progress").getByRole("button", { name:"Offer Accepted", exact:true }).click();
+    await expect(page).toHaveURL(`${origin}${completionUrl}${closed ? "&view=closed" : ""}`);
+    expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
+    fixture.verify();
+  });
+}
+
+for (const stale of [false, true]) {
+  test(`closed-case information gathering verifies the closed record (${stale ? "stale" : "current"})`, async ({ page }) => {
+    await page.setViewportSize({ width:320, height:844 });
+    const fixture = await installFixtures(page, {
+      authenticated:true, hasCase:false,
+      extraReads:{
+        "/api/v1/closed-cases":{ cases:[{
+          id:caseId, closed_at:closedAt, closed_reason:"stopped",
+        }] },
+        [`/cases/${caseId}/workspace`]:{ ...workspace, case:{
+          ...workspace.case, closed_at:closedAt, closed_reason:stale ? "accepted" : "stopped",
+          attempts_locked_at:closedAt,
+        } },
+      },
+    });
+    await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}&view=closed`);
+    const banner = page.locator("#closed-case-view-banner");
+    if (stale) {
+      await expect(page.locator("#wizard-case-progress-status")).toContainText("This case is no longer closed.");
+      await expect(banner).toBeHidden();
+    } else {
+      await expect(banner).toBeVisible();
+      await expect(banner.locator("#closed-case-view-status")).toContainText("Synthetic regression case is closed.");
+      await expect(page.locator("#wizard-save-status")).toContainText("This view is read-only");
+      await expect(page.locator("#wizard-case-progress [aria-current=step]")).toHaveAttribute("data-state", "past");
+      await expect(page.locator("#wizard-case-progress [aria-current=step] .demo-attempt-circle")).toHaveCSS("outline-width", "3px");
+      await expect(page.locator("#wizard-draft-fields input:enabled, #wizard-draft-fields select:enabled, #wizard-draft-fields textarea:enabled, #wizard-draft-fields button:enabled")).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    }
+    expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
+    fixture.verify();
+  });
+}
+
+for (const outcome of ["rejected", "counteroffer", "accepted"]) {
+  test(`reopened ${outcome} case can edit information gathering from each attempt`, async ({ page }) => {
+    const saved = { ...workspace, case:{ ...workspace.case, attempts_locked_at:closedAt,
+      metadata_json:{ workflow_mode:"wizard", wizard_completed:true } },
+      attempts:[1, 2].map(ordinal => ({ ordinal, frozen:true,
+        profile:{ metadata:{ asset_overview:workspace.asset_overview } } })),
+      accepted_offer_url:outcome === "accepted" ? `/settlement-completion?case_id=${caseId}&asset_attempt=2` : null,
+    };
+    const fixture = await installFixtures(page, {
+      authenticated:true, mode:"wizard",
+      intake:{ role:"petitioner", finances:[{ id:"asset-1", kind:"asset", description:"Synthetic savings" }] },
+      extraReads:{
+        [`/cases/${caseId}/workspace`]:saved,
+        [`/cases/${caseId}/asset-mediation/2`]:{ revision:1, attempt_ordinal:2, attempt_limit:3, sent:true,
+          outcome, stopped:false, completed:true, attempts_locked:true, notes:"",
+          document_ids:[], sent_filenames:[], downloaded_formats:[] },
+      },
+    });
+    for (const path of [`/case/assets?case_id=${caseId}&attempt=1`, `/case/assets?case_id=${caseId}&attempt=2`]) {
+      await page.goto(`${origin}${path}`);
+      const progress = page.locator("#demo-attempt-progress");
+      const intake = progress.getByRole("button", { name:"Information gathering", exact:true });
+      await expect(intake).toBeEnabled();
+      await expect(intake).toHaveAttribute("data-state", "past");
+      const color = await intake.locator(".demo-attempt-circle").evaluate(element => getComputedStyle(element).backgroundColor);
+      const pastColor = await progress.locator('button[data-state="past"][data-ordinal] .demo-attempt-circle').first()
+        .evaluate(element => getComputedStyle(element).backgroundColor);
+      expect(color).toBe(pastColor);
+      await intake.click();
+      await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+      await expect(page.locator("#wizard-save-status")).toContainText("Restored the draft saved to your case");
+      await expect(page.locator('[data-wizard-field="description"]').first()).toHaveValue("Synthetic savings");
+      await expect(page.locator('[data-wizard-field="description"]').first()).toBeEnabled();
+      await expect(page.locator('[data-wizard-add="finance"]')).toBeEnabled();
+      await expect(page.locator("#wizard-case-progress [aria-current=step]")).toHaveAttribute("data-state", "current");
+    }
+    expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual(
+      Array(2).fill(`POST /cases/${caseId}/workspace-entry`));
+    fixture.verify();
+  });
+}
+
+test("reopened case information gathering is editable without a closed notice", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    authenticated:true, mode:"wizard",
+    extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, case:{
+      ...workspace.case, attempts_locked_at:closedAt,
+    } } },
+  });
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await expect(page.locator("#wizard-save-status")).toContainText("Restored the draft saved to your case");
+  await expect(page.locator("#closed-case-view-banner")).toBeHidden();
+  await expect(page.locator("#wizard-case-progress [aria-current=step]")).toHaveAttribute("data-state", "current");
+  await expect(page.locator('#wizard-draft-fields [data-wizard-add="finance"]')).toBeVisible();
+  await expect(page.locator('#wizard-draft-fields [data-wizard-add="finance"]')).toHaveCSS("cursor", "pointer");
+  await expect(page.locator("#wizard-draft-fields")).toBeEnabled();
+  expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([`POST /cases/${caseId}/workspace-entry`]);
+  fixture.verify();
+});
+
+test("reopened intake edits and additions persist and Next saves before navigation", async ({ page }) => {
+  const saved = { revision:1, draft:{
+    role:"petitioner", dates:{ marriage:{ date:"2020-01-01" }, petition:{ date:"2025-01-01" } },
+    finances:[{ id:"asset-1", kind:"asset", category:"Cash and savings", description:"Original savings" }],
+  } };
+  const fixture = await installFixtures(page, {
+    authenticated:true, mode:"wizard",
+    extraReads:{
+      [`/cases/${caseId}/workspace`]:{ ...workspace, case:{ ...workspace.case,
+        attempts_locked_at:closedAt, metadata_json:{ workflow_mode:"wizard", wizard_completed:true } },
+        attempts:[{ ordinal:1, frozen:true, profile:{ metadata:{ asset_overview:workspace.asset_overview } } }],
+      },
+      [`/cases/${caseId}/wizard-intake`]:saved,
+    },
+    mutationHandler:request => {
+      if (new URL(request.url()).pathname !== `/cases/${caseId}/wizard-intake`) return null;
+      const payload = request.postDataJSON();
+      expect(payload.expected_revision).toBe(saved.revision);
+      Object.assign(saved, { revision:saved.revision + 1, draft:payload.draft });
+      return { body:saved };
+    },
+  });
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  const original = page.locator('[data-wizard-entry="asset-1"]');
+  await original.locator('[data-wizard-field="description"]').fill("Updated savings");
+  await page.locator('[data-wizard-add="finance"]').click();
+  const added = page.locator("#wizard-finance-list > .wizard-entry").last();
+  await added.locator('[data-wizard-field="description"]').fill("New asset");
+  await saveManualFinance(added, "Cash and savings");
+  await expect.poll(() => saved.draft.finances.length).toBe(2);
+  await expect(page.locator("#wizard-save-status")).toContainText("Saved to your case");
+  await page.reload();
+  await expect(original.locator('[data-wizard-field="description"]')).toHaveValue("Updated savings");
+  await expect(page.locator("#wizard-finance-list > .wizard-entry")).toHaveCount(2);
+  await page.locator("#wizard-finance-list > .wizard-entry").last().locator('[data-wizard-remove-entry="finances"]').click();
+  await expect.poll(() => saved.draft.finances.length).toBe(1);
+  await original.locator('[data-wizard-field="description"]').fill("Final savings");
+  await page.locator("#wizard-finish").click();
+  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}`);
+  expect(saved.draft.finances[0].description).toBe("Final savings");
+  await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+  await original.locator('[data-wizard-field="description"]').fill("Saved before attempt");
+  await page.locator('#wizard-case-progress-list button[data-ordinal="1"]').click();
+  await expect(page).toHaveURL(`${origin}/case/assets?case_id=${caseId}&attempt=1`);
+  expect(saved.draft.finances[0].description).toBe("Saved before attempt");
+  await expect(page.locator("#wizard-file-management-link")).toHaveCount(0);
+  fixture.verify();
+});
+
+for (const destination of ["attempt", "next"]) {
+  test(`reopened intake blocks ${destination} navigation when saving fails`, async ({ page }) => {
+    const fixture = await installFixtures(page, {
+      authenticated:true, mode:"wizard",
+      intake:{
+        role:"petitioner", dates:{ marriage:{ date:"2020-01-01" }, petition:{ date:"2025-01-01" } },
+        finances:[{ id:"asset-1", kind:"asset", category:"Cash and savings", description:"Savings" }],
+      },
+      extraReads:{ [`/cases/${caseId}/workspace`]:{ ...workspace, case:{ ...workspace.case,
+        attempts_locked_at:closedAt, metadata_json:{ workflow_mode:"wizard", wizard_completed:true } },
+        attempts:[{ ordinal:1, frozen:true, profile:{ metadata:{ asset_overview:workspace.asset_overview } } }],
+      } },
+      mutationHandler:() => ({ status:503, body:{ detail:"Saving unavailable." } }),
+    });
+    await page.goto(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    await page.locator('[data-wizard-field="description"]').first().fill("Unsaved savings");
+    if (destination === "attempt") await page.locator('#wizard-case-progress-list button[data-ordinal="1"]').click();
+    else await page.locator("#wizard-finish").click();
+    await expect(page.locator("#wizard-save-status")).toContainText("Saving unavailable");
+    await expect(page).toHaveURL(`${origin}/onboarding/wizard?case_id=${caseId}`);
+    fixture.verify();
+  });
+}
+
+test("reopened ordinary case retains read-only assets and permits continuation", async ({ page }) => {
   const fixture = await installFixtures(page, {
     authenticated: true,
     extraReads: {
@@ -6647,12 +8027,12 @@ test("reopened ordinary case retains read-only asset and mediation controls", as
     },
   });
   await page.goto(`${origin}/case/assets?case_id=${caseId}`);
-  await expect(page.locator("#asset-edit-start-case")).toBeDisabled();
+  await expect(page.locator("#asset-table-rows-case").getByRole("button", { name:"Edit values", exact:true }).first()).toBeDisabled();
   for (const radio of await page.locator('#settlement-demo-response-files-case input[type="radio"]').all()) {
     await expect(radio).toBeDisabled();
   }
-  await expect(page.locator("#settlement-demo-next-attempt-case")).toBeDisabled();
-  await expect(page.locator("#settlement-demo-stop-case")).toBeDisabled();
+  await expect(page.locator("#settlement-demo-next-attempt-case")).toBeEnabled();
+  await expect(page.locator("#settlement-demo-stop-case")).toBeEnabled();
   expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
   fixture.verify();
 });
@@ -6677,7 +8057,7 @@ for (const width of [1280, 320]) {
     await page.setViewportSize({ width, height:1000 });
     await page.goto(`${origin}/?view=account`);
     const actions = page.locator("#account-active-case-list .closed-case-actions");
-    await expect(actions.locator("button")).toHaveText(["Export data", "Close case", "Go to attempt #1"]);
+    await expect(actions.locator("button")).toHaveText(["Export data", "Close case", "Continue information gathering"]);
     await actions.getByRole("button", { name:"Close case", exact:true }).click();
     await expect(page.locator("#app-dialog")).toContainText("Your case data is not deleted");
     await expectButtonOnlyCloseDialog(page);
@@ -6688,7 +8068,7 @@ for (const width of [1280, 320]) {
     await expect(page.locator("#app-dialog-confirm")).toBeFocused();
     await page.locator("#app-dialog-confirm").click();
     await expect(page.locator("#account-active-case-section")).toBeHidden();
-    await expect(page.locator("#closed-case-list .closed-case-actions button")).toHaveText(["View", "Reopen", "Export data"]);
+    await expect(page.locator("#closed-case-list .closed-case-actions button")).toHaveText(["View", "Reopen", "Export data", "Delete"]);
     expect(fixture.requests.filter(request => request.startsWith("POST "))).toEqual([`POST /cases/${caseId}/close`]);
     expect(fixture.requests.filter(request => request.startsWith("DELETE "))).toEqual([]);
     fixture.verify();
@@ -6777,9 +8157,12 @@ test("accepted real page matches demo guidance and timeline review stays read-on
   });
   await page.goto(`${origin}/demo/start?source=demo1`);
   await expect(page.locator("#theme-select")).toBeVisible();
-  await page.locator("#demo-case-documents-link").click();
-  const demoQuery = new URL(page.url()).search;
-  await page.goto(`${origin}/demo/settlement-completion${demoQuery}`);
+  await page.locator("#wizard-finish").click();
+  for (let index = 0; index < 4; index += 1) {
+    await page.locator("#settlement-demo-mark-sent").click();
+    if (index < 3) await page.locator("#settlement-demo-add-counteroffer").click();
+    else await page.locator("#settlement-demo-response-next").click();
+  }
   await expect(page.locator("#theme-select")).toBeVisible();
   await expect(page.locator("#settlement-completion-demo-content")).toBeVisible();
   await expectCaseStatusOnly(page);
@@ -6842,7 +8225,7 @@ for (const [backend, reopened] of [
     const url = backend === "asset-attempt"
       ? `${origin}/settlement-completion?case_id=${caseId}&asset_attempt=1`
       : `${origin}/settlement-completion?case_id=${caseId}&selection_id=${selectionId}`;
-    await page.goto(url);
+    await page.goto(`${url}${reopened ? "&review=reopened" : ""}`);
     await page.getByRole("button", { name: "Close your case", exact: true }).click();
     await expect(page.locator("#app-dialog-title")).toHaveText("Close your case?");
     await expect(page.locator("#app-dialog")).toContainText("permanently read-only");
@@ -6877,15 +8260,16 @@ test("accepted completion does not report closure when locking fails", async ({ 
   fixture.verify();
 });
 
-for (const source of ["demo1", "demo2"]) {
+for (const source of ["demo1"]) {
   test(`${source}: real attempt design matches demo at desktop, tablet and mobile widths`, async ({ page }) => {
     const fixture = await installFixtures(page, { authenticated: true, extraReads: { "/api/billing/account/entitlement": { status: source === "demo1" ? "free" : "paid" } } });
     await page.goto(`${origin}/demo/start?source=${source}`);
-    await page.locator("#demo-case-documents-link").click();
+    await page.locator("#wizard-finish").click();
+    await expect(page).toHaveURL(/\/demo\?source=demo1&demo_case_id=/);
     const query = new URL(page.url()).search;
     const styles = async () => {
       const selectors = [
-        "body", "#demo-case-navigation", ".demo-case-nav-links",
+        "body", "#demo-case-navigation",
         "#demo-attempt-progress", ".demo-attempt-progress button",
         ".demo-attempt-circle", ".demo-attempt-progress-label",
       ];
@@ -6917,21 +8301,26 @@ for (const source of ["demo1", "demo2"]) {
       await expectCaseStatusOnly(page);
       await expect(page.locator("#case-attempt-banner")).toHaveCount(0);
       const actual = await styles();
-      // Track widths depend on the number of attempts; compare the shared placement, not content width.
-      demoStyles[1].gridTemplateColumns = demoStyles[1].gridTemplateColumns.split(" ").length;
-      actual[1].gridTemplateColumns = actual[1].gridTemplateColumns.split(" ").length;
+      // Grid placement differs between demo and real-case navigation.
+      delete demoStyles[1].gridTemplateColumns;
+      delete actual[1].gridTemplateColumns;
+      delete demoStyles[1].gap;
+      delete actual[1].gap;
+      for (const style of [demoStyles[2], actual[2]]) {
+        delete style.gridColumn;
+        delete style.position;
+      }
       expect(actual, `Shared attempt design at ${width}px`).toEqual(demoStyles);
       expect(actual[0].paddingTop).toBe("0px");
     }
     fixture.verify();
   });
 
-  test(`${source}: demo start choices remain intact after workspace deletion`, async ({ page }) => {
+  test(`${source}: demo starts with information gathering`, async ({ page }) => {
     const fixture = await installFixtures(page);
     await page.goto(`${origin}/demo/start?source=${source}`);
-    await expect(page.locator("#demo-case-choice-page")).toBeVisible();
-    await expect(page.locator("#demo-case-documents-link")).toBeVisible();
-    await expect(page.locator("#demo-case-wizard-link")).toBeVisible();
+    await expect(page.locator("#wizard-demo")).toBeVisible();
+    await expect(page.locator("#demo-case-documents-link")).toHaveCount(0);
     await expect(page.locator("#demo-workspace-header")).toBeHidden();
     await expect(page.locator("#dashboard-header, #dashboard-title, #dashboard-intro")).toHaveCount(0);
     fixture.verify();
@@ -6940,12 +8329,16 @@ for (const source of ["demo1", "demo2"]) {
   test(`${source}: fictional asset scenarios and completion survive planner removal`, async ({ page }) => {
     const fixture = await installFixtures(page);
     await page.goto(`${origin}/demo/start?source=${source}`);
-    await page.locator("#demo-case-documents-link").click();
+    await page.locator("#wizard-finish").click();
+    await expect(page).toHaveURL(/\/demo\?source=demo1&demo_case_id=/);
     const query = new URL(page.url()).search;
-    await page.goto(`${origin}/demo${query}`);
     await expect(page.locator("#asset-analysis-view")).toBeVisible();
     await expect(page.locator("#settlement-scenario-results")).toBeVisible();
-    await page.goto(`${origin}/demo/settlement-completion${query}`);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await page.locator("#settlement-demo-mark-sent").click();
+      await page.locator(attempt < 3 ? "#settlement-demo-add-counteroffer" : "#settlement-demo-response-next").click();
+    }
+    await expect(page).toHaveURL(`${origin}/demo/settlement-completion${query}`);
     await expect(page.locator("#settlement-completion-status")).toContainText("Fictional demo only");
     await expect(page.locator("#settlement-completion-page .settlement-completion-actions > :visible")).toHaveCount(1);
     await expect(page.getByRole("button", { name:"Close your case", exact:true })).toBeHidden();

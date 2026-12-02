@@ -26,7 +26,11 @@ class CustomDialogTests(unittest.TestCase):
 
     def test_all_destructive_confirmations_use_the_shared_custom_dialog(self) -> None:
         self.assertIn("Confirm proposal delivery", PAGE)
-        self.assertNotIn('"DELETE CASE"', PAGE)
+        deletion = PAGE.split("async function deleteClosedCase(", 1)[1].split(
+            "async function reopenClosedCase(", 1
+        )[0]
+        self.assertIn("await showAppPhraseConfirmation(", deletion)
+        self.assertIn('"DELETE CASE"', deletion)
         self.assertIn('title: "Close your case?", confirmLabel: "Close case"', PAGE)
         self.assertIn("Type ${options.confirmationPhrase} exactly to continue", PAGE)
         self.assertIn("Permanently delete your account?", PAGE)

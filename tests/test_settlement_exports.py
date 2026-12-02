@@ -481,7 +481,7 @@ class SettlementExportRouteTests(unittest.TestCase):
         payload = DemoExportRequest(
             start_date="2021-06-15",
             end_date="2025-01-01",
-            community_share_bps=5500,
+            community_share_bps=3700,
         )
         settings = SimpleNamespace(max_upload_bytes=2_000_000)
         with patch("app.settlement_routes.get_settings", return_value=settings):
@@ -493,6 +493,7 @@ class SettlementExportRouteTests(unittest.TestCase):
         demo_document = Document(BytesIO(docx.body))
         self.assertIn("Sam Taylor (fictional)", demo_document.tables[0].cell(0, 0).text)
         self.assertIn("Alex Taylor (fictional)", demo_document.tables[0].cell(0, 0).text)
+        self.assertIn("37%", "\n".join(paragraph.text for paragraph in demo_document.paragraphs))
         self.assertEqual(workbook.media_type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         self.assertIn("fictional-demo-property-schedule.xlsx", workbook.headers["Content-Disposition"])
         for response, required_member in (
@@ -516,7 +517,7 @@ class SettlementExportRouteTests(unittest.TestCase):
             DemoExportRequest(
                 start_date="2021-01-01",
                 end_date="2025-01-01",
-                community_share_bps=6000,
+                community_share_bps=10001,
             )
 
     def test_attempt_details_are_included_in_both_generated_documents(self) -> None:

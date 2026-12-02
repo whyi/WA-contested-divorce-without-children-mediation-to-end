@@ -35,6 +35,7 @@ from app.models import (
     User,
 )
 from app.offer_response import _finalize_case_record
+from app.wizard_intake import WizardIntakeDraft, WizardIntakeUpdate, update_wizard_intake
 
 
 @compiles(JSONB, "sqlite")
@@ -165,6 +166,49 @@ class LifecycleFixture(unittest.TestCase):
 
 
 class CloseAndReopenTests(LifecycleFixture):
+    def test_reopened_intake_can_change_without_mutating_locked_attempts(self) -> None:
+        original_snapshot = {"case_profile": {"metadata": {"saved": "original"}}}
+        self.attempt.frozen_snapshot_json = original_snapshot
+        self.db.commit()
+        close_case(self.case.id, CaseCloseRequest(reason="stopped"), self.user, self.db)
+        update = WizardIntakeUpdate(expected_revision=2, draft=WizardIntakeDraft.model_validate({
+            "role": "petitioner",
+            "dates": {"marriage": {"date": "2021-01-02"}},
+            "finances": [{"id": "new-asset", "category": "Cash and savings",
+                          "description": "Savings", "acquired_date": "2022-01-02",
+                          "amount": "125.00", "owners": "Joint"}],
+        }))
+        with self.assertRaises(HTTPException) as closed:
+            update_wizard_intake(self.case.id, update, self.user, self.db)
+        self.assertEqual(closed.exception.status_code, 409)
+
+        reopen_case(self.case.id, self.user, self.db)
+        result = update_wizard_intake(self.case.id, update, self.user, self.db)
+        self.assertEqual(result.revision, 3)
+        self.assertEqual(result.draft.finances[0].description, "Savings")
+        self.db.expire_all()
+        self.assertEqual(self.attempt.frozen_snapshot_json, original_snapshot)
+        self.assertEqual(self.attempt.snapshot_json, {"snap": 1})
+        self.assertEqual(self.case.attempt_credit_balance, 3)
+        with self.assertRaises(HTTPException) as stale:
+            update_wizard_intake(self.case.id, update, self.user, self.db)
+        self.assertEqual(stale.exception.status_code, 409)
+        with self.assertRaises(HTTPException) as viewer:
+            update_wizard_intake(self.case.id, update, self.viewer, self.db)
+        self.assertEqual(viewer.exception.status_code, 403)
+        membership = self.db.scalar(select(CaseMembership).where(
+            CaseMembership.case_id == self.case.id, CaseMembership.user_id == self.user.id,
+        ))
+        assert membership is not None
+        membership.suspended_at = self.case.attempts_locked_at
+        self.db.flush()
+        with self.assertRaises(HTTPException) as suspended:
+            update_wizard_intake(self.case.id, update, self.user, self.db)
+        self.assertEqual(suspended.exception.status_code, 404)
+        with self.assertRaises(HTTPException) as locked:
+            require_attempts_editable(self.case)
+        self.assertEqual(locked.exception.status_code, 409)
+
     def test_reopen_preserves_stopped_mediation_without_restoring_editability(self) -> None:
         self.attempt.attempt_ordinal = 3
         current = {

@@ -67,9 +67,9 @@ def _sample_result():
 class LegalBoundaryDisclosureTests(unittest.TestCase):
     def test_marketing_and_onboarding_disclosures_are_explicitly_proposed(self) -> None:
         marketing_start = PAGE.index('class="homepage-expectations"')
-        onboarding_start = PAGE.index('id="case-create-page"')
-        marketing = PAGE[marketing_start:onboarding_start]
-        onboarding_end = PAGE.index('<section class="preparation-view"', onboarding_start)
+        onboarding_start = PAGE.index('id="wizard-demo"')
+        marketing = PAGE[marketing_start:]
+        onboarding_end = PAGE.index('<fieldset class="demo-flow-panel"', onboarding_start)
         onboarding = PAGE[onboarding_start:onboarding_end]
 
         for surface in (marketing, onboarding):
@@ -82,11 +82,11 @@ class LegalBoundaryDisclosureTests(unittest.TestCase):
 
     def test_ai_calculations_comparison_and_finalization_are_bounded(self) -> None:
         self.assertNotIn('id="analysis-controls"', PAGE)
-        self.assertIn("no AI analysis starts automatically", PAGE)
+        self.assertIn("no ai analysis starts automatically before explicit consent", PAGE.lower())
 
         self.assertIn('id="settlement-offer-comparison"', PAGE)
         self.assertIn('id="settlement-finalize-note"', PAGE)
-        self.assertIn("not legal characterizations, advice, or AI-ranked recommendations", PAGE)
+        self.assertIn("not a legal characterization, advice, or an AI-ranked recommendation", PAGE)
         self.assertIn("Local calculations and manual scenario selection do not require AI consent.", PAGE)
         self.assertIn("the product does not deliver proposal documents", PAGE.lower())
 
