@@ -910,6 +910,48 @@ test.describe("shared header control order", () => {
   }
 });
 
+test("cross-page Try the demo navigation renders the complete header on first paint", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.addInitScript(() => {
+    window.__demoHeaderSnapshots = [];
+    const capture = () => {
+      if (!document.querySelector("#demo1-entry")) return;
+      const ids = ["pricing-entry", "demo1-entry", "login-entry", "account-entry"];
+      window.__demoHeaderSnapshots.push({
+        demoPage: document.documentElement.dataset.demoHeader === "true",
+        visible: Object.fromEntries(ids.map(id => {
+          const element = document.getElementById(id);
+          const style = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return [id, !element.hidden && style.display !== "none" && rect.width > 0];
+        })),
+      });
+    };
+    document.addEventListener("readystatechange", () => {
+      capture();
+      requestAnimationFrame(capture);
+      setTimeout(capture, 50);
+    });
+  });
+
+  await page.goto(`${origin}/pricing`);
+  await page.locator("#demo1-entry").click();
+  await page.waitForURL(url => new URL(url).pathname.startsWith("/demo/"));
+  await expect(page.locator("#pricing-entry")).toBeVisible();
+  await expect(page.locator("#demo1-entry")).toBeVisible();
+  await expect(page.locator("#login-entry")).toBeVisible();
+  await expect(page.locator("#account-entry")).toBeVisible();
+
+  const snapshots = await page.evaluate(() => window.__demoHeaderSnapshots);
+  const partial = snapshots.filter(snapshot => snapshot.demoPage
+    && (!snapshot.visible["pricing-entry"]
+      || !snapshot.visible["demo1-entry"]
+      || !snapshot.visible["login-entry"]
+      || !snapshot.visible["account-entry"]));
+  expect(partial).toEqual([]);
+  fixture.verify();
+});
+
 test("repeated Try the demo click does not reload the current demo page", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.goto(origin);
