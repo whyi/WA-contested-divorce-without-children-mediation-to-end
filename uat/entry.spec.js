@@ -4,10 +4,19 @@ import { test, expect } from "@playwright/test";
 const origin = "https://casework-regression.invalid";
 const html = readFileSync(new URL("../src/app/static/index.html", import.meta.url), "utf8");
 const caseId = "00000000-0000-4000-8000-000000000071";
+const homepageImageNames = [
+  "information-gathering",
+  "attempt-1",
+  "counteroffer",
+  "attempt-2",
+  "accepted-choice",
+  "offer-accepted",
+];
 const homepageImages = new Map(
-  ["attempt-1", "counteroffer", "attempt-2", "accepted-choice", "offer-accepted"].map(name => [
-    `/homepage-preview/${name}.png`,
-    readFileSync(new URL(`../src/app/static/homepage-preview-${name}.png`, import.meta.url)),
+  homepageImageNames.flatMap(name => [
+    [`/homepage-preview/${name}.png`, readFileSync(new URL(`../src/app/static/homepage-preview-${name}.png`, import.meta.url))],
+    [`/homepage-preview/${name}-light.png`, readFileSync(new URL(`../src/app/static/homepage-preview-${name}-light.png`, import.meta.url))],
+    [`/homepage-preview/${name}-dark.png`, readFileSync(new URL(`../src/app/static/homepage-preview-${name}-dark.png`, import.meta.url))],
   ]),
 );
 const closedAt = "2026-10-25T18:30:00Z";
@@ -353,15 +362,20 @@ test("homepage carousel supports direct navigation and pauses for reduced motion
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.clock.install();
   await page.goto(origin);
+  await page.getByRole("combobox", { name: "Theme" }).selectOption({ label: "Light" });
   const image = page.locator("#homepage-product-screenshot");
-  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-1.png");
+  await expect(image).toHaveAttribute("src", "/homepage-preview/information-gathering-light.png");
   await expect(page.getByRole("button", { name: "Play slideshow" })).toBeVisible();
   await page.clock.fastForward(13000);
-  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-1.png");
-  await page.getByRole("button", { name: "Show slide 4: Accepted response" }).click();
-  await expect(image).toHaveAttribute("src", "/homepage-preview/accepted-choice.png");
+  await expect(image).toHaveAttribute("src", "/homepage-preview/information-gathering-light.png");
+  await page.getByRole("button", { name: "Show slide 5: Accepted response" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/accepted-choice-light.png");
   await page.getByRole("button", { name: "Previous screenshot" }).click();
-  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-2.png");
+  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-2-light.png");
+  await page.getByRole("combobox", { name: "Theme" }).selectOption({ label: "Dark" });
+  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-2-dark.png");
+  await page.getByRole("button", { name: "Show slide 6: Offer accepted" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/offer-accepted-dark.png");
   fixture.verify();
 });
 

@@ -175,11 +175,24 @@ app.include_router(asset_mediation_router)
 DbSession: TypeAlias = Annotated[Session, Depends(get_db)]
 LOGIN_PAGE = Path(__file__).parent / "static" / "index.html"
 HOMEPAGE_DEMO_IMAGES = {
+    "information-gathering.png": LOGIN_PAGE.with_name("homepage-preview-information-gathering.png"),
+    "information-gathering-light.png": LOGIN_PAGE.with_name("homepage-preview-information-gathering-light.png"),
+    "information-gathering-dark.png": LOGIN_PAGE.with_name("homepage-preview-information-gathering-dark.png"),
     "attempt-1.png": LOGIN_PAGE.with_name("homepage-preview-attempt-1.png"),
+    "attempt-1-light.png": LOGIN_PAGE.with_name("homepage-preview-attempt-1-light.png"),
+    "attempt-1-dark.png": LOGIN_PAGE.with_name("homepage-preview-attempt-1-dark.png"),
     "counteroffer.png": LOGIN_PAGE.with_name("homepage-preview-counteroffer.png"),
+    "counteroffer-light.png": LOGIN_PAGE.with_name("homepage-preview-counteroffer-light.png"),
+    "counteroffer-dark.png": LOGIN_PAGE.with_name("homepage-preview-counteroffer-dark.png"),
     "attempt-2.png": LOGIN_PAGE.with_name("homepage-preview-attempt-2.png"),
+    "attempt-2-light.png": LOGIN_PAGE.with_name("homepage-preview-attempt-2-light.png"),
+    "attempt-2-dark.png": LOGIN_PAGE.with_name("homepage-preview-attempt-2-dark.png"),
     "accepted-choice.png": LOGIN_PAGE.with_name("homepage-preview-accepted-choice.png"),
+    "accepted-choice-light.png": LOGIN_PAGE.with_name("homepage-preview-accepted-choice-light.png"),
+    "accepted-choice-dark.png": LOGIN_PAGE.with_name("homepage-preview-accepted-choice-dark.png"),
     "offer-accepted.png": LOGIN_PAGE.with_name("homepage-preview-offer-accepted.png"),
+    "offer-accepted-light.png": LOGIN_PAGE.with_name("homepage-preview-offer-accepted-light.png"),
+    "offer-accepted-dark.png": LOGIN_PAGE.with_name("homepage-preview-offer-accepted-dark.png"),
 }
 
 
