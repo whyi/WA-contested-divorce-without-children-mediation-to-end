@@ -14540,17 +14540,11 @@
             return;
           }
           button.disabled = true;
-          settlementDemoExportStatus.textContent = "Generating a document from fictional demo data…";
+          settlementDemoExportStatus.textContent = "Preparing the fixed fictional demo document…";
           settlementDemoExportStatus.dataset.kind = "";
           try {
             const response = await fetch(`/demo/exports/${format}`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                start_date: settlementStartDate.value,
-                end_date: settlementEndDate.value,
-                community_share_bps: settlementDemoSelectedShareBps,
-              }),
+              method: "GET",
             });
             if (!response.ok) {
               const error = await response.json();

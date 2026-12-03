@@ -170,6 +170,7 @@ crash.*.log
 .local-tls/
 .env
 *.docx
+!src/app/static/fictional-demo-cr2a-proposal.docx
 *.pdf
 .aidesigner/*
 !.aidesigner/.gitkeep

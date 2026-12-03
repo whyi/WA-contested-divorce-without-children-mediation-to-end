@@ -26,8 +26,8 @@ from app.settlement_planning import (
 from app.settlement_routes import (
     DemoExportRequest,
     OfferCreate,
-    create_demo_settlement_offer,
-    create_demo_settlement_property_schedule,
+    download_demo_settlement_offer,
+    download_demo_settlement_property_schedule,
     create_settlement_offer,
     create_settlement_property_schedule,
     router,
@@ -478,45 +478,36 @@ class SettlementExportRouteTests(unittest.TestCase):
         self.db.scalar.assert_not_called()
 
     def test_demo_documents_download_from_fictional_data_without_case_access(self) -> None:
-        payload = DemoExportRequest(
-            start_date="2021-06-15",
-            end_date="2025-01-01",
-            community_share_bps=3700,
-        )
-        settings = SimpleNamespace(max_upload_bytes=2_000_000)
-        with patch("app.settlement_routes.get_settings", return_value=settings):
-            docx = create_demo_settlement_offer(payload)
-            workbook = create_demo_settlement_property_schedule(payload)
-
+        docx = download_demo_settlement_offer()
+        workbook = download_demo_settlement_property_schedule()
         self.assertEqual(docx.media_type, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-        self.assertIn("fictional-demo-cr2a-proposal.docx", docx.headers["Content-Disposition"])
-        demo_document = Document(BytesIO(docx.body))
-        self.assertIn("Sam Taylor (fictional)", demo_document.tables[0].cell(0, 0).text)
-        self.assertIn("Alex Taylor (fictional)", demo_document.tables[0].cell(0, 0).text)
-        self.assertIn("37%", "\n".join(paragraph.text for paragraph in demo_document.paragraphs))
+        self.assertIn("fictional-demo-cr2a-proposal.docx", docx.headers["content-disposition"])
+        demo_document = Document(docx.path)
+        table_text = "\n".join(cell.text for row in demo_document.tables[0].rows for cell in row.cells)
+        document_text = "\n".join(paragraph.text for paragraph in demo_document.paragraphs)
+        self.assertIn("[Proposing party name]", document_text)
+        self.assertIn("[Other party name]", document_text)
         self.assertEqual(workbook.media_type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        self.assertIn("fictional-demo-property-schedule.xlsx", workbook.headers["Content-Disposition"])
-        schedule = load_workbook(BytesIO(workbook.body), data_only=False)
+        self.assertIn("fictional-demo-property-schedule.xlsx", workbook.headers["content-disposition"])
+        schedule = load_workbook(workbook.path, data_only=False)
         self.assertEqual(
             schedule.sheetnames,
             ["Property schedule", "Selected scenario", "Itemized proposal"],
         )
-        for sheet_name in schedule.sheetnames:
-            sheet = schedule[sheet_name]
+        for sheet in schedule:
             self.assertEqual(len(sheet._charts), 1)
-            self.assertEqual(
-                sheet._charts[0].title.tx.rich.p[0].r[0].t,
-                "Net assets across the timeline",
-            )
         for response, required_member in (
             (docx, "word/document.xml"),
             (workbook, "xl/workbook.xml"),
         ):
-            with ZipFile(BytesIO(response.body)) as archive:
+            with ZipFile(response.path) as archive:
                 self.assertIn(required_member, archive.namelist())
-                if required_member == "word/document.xml":
-                    self.assertIn("Sam Taylor (fictional)", archive.read(required_member).decode())
-                    self.assertIn("Fictional home equity", archive.read(required_member).decode())
+                if required_member == "xl/workbook.xml":
+                    chart_paths = [
+                        name for name in archive.namelist()
+                        if name.startswith("xl/charts/chart") and name.endswith(".xml")
+                    ]
+                    self.assertEqual(len(chart_paths), 3)
 
     def test_demo_export_rejects_out_of_range_dates_and_shares(self) -> None:
         with self.assertRaises(ValidationError):

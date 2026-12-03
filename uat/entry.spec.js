@@ -210,6 +210,22 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
       unexpected.push(`${request.method()} ${path}`);
       await route.abort("blockedbyclient");
       return;
+    } else if (path === "/demo/exports/docx") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        body: Buffer.from("fixed-demo-docx"),
+        headers: { "Content-Disposition": 'attachment; filename="fictional-demo-cr2a-proposal.docx"' },
+      });
+      return;
+    } else if (path === "/demo/exports/xlsx") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        body: Buffer.from("fixed-demo-xlsx"),
+        headers: { "Content-Disposition": 'attachment; filename="fictional-demo-property-schedule.xlsx"' },
+      });
+      return;
     } else if (path === "/api/v1/dashboard/status") {
       if (dashboardDelay) await new Promise(resolve => setTimeout(resolve, dashboardDelay));
       status = signedIn ? dashboardStatus : 401;
@@ -6627,15 +6643,8 @@ test("scenario difference explains a loss, gain, and zero as selected dates chan
   fixture.verify();
 });
 
-test("demo slider updates the preview and sends its selected percentage to exports", async ({ page }) => {
-  const exports = [];
-  const fixture = await installFixtures(page, {
-    mutationHandler:request => {
-      if (!request.url().endsWith("/demo/exports/docx")) return null;
-      exports.push(request.postDataJSON());
-      return { body:"PK-demo", contentType:"application/octet-stream" };
-    },
-  });
+test("demo slider updates the preview but downloads fixed files without an export payload", async ({ page }) => {
+  const fixture = await installFixtures(page, {});
   await page.goto(`${origin}/demo/start?source=demo1`);
   await page.locator("#wizard-finish").click();
   await expect(page.locator("#settlement-demo-counteroffer-rows")).toBeAttached();
@@ -6646,8 +6655,8 @@ test("demo slider updates the preview and sends its selected percentage to expor
   const download = page.waitForEvent("download");
   await page.locator("#settlement-demo-docx-download").click();
   await download;
-  expect(exports).toHaveLength(1);
-  expect(exports[0].community_share_bps).toBe(3725);
+  expect(fixture.requests.some(request => request === "POST /demo/exports/docx")).toBe(false);
+  expect(fixture.requests.some(request => request === "GET /demo/exports/docx")).toBe(true);
   fixture.verify();
 });
 
