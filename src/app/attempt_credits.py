@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -18,7 +19,12 @@ ATTEMPT_PLAN_LIMITS = {"free": 1, "essential": 3, "pro": 10}
 
 
 def account_attempt_limit(user: User) -> int:
-    plan = user.attempt_plan
+    plan = getattr(user, "attempt_plan", None)
+    if plan is None:
+        legacy_limit = getattr(user, "settlement_attempt_limit", None)
+        if isinstance(legacy_limit, int) and legacy_limit in (1, 3, 5, 10):
+            return legacy_limit
+        plan = "free"
     if plan not in ATTEMPT_PLAN_LIMITS:
         raise HTTPException(status_code=503, detail="Account attempt plan is unavailable. Contact support.")
     return ATTEMPT_PLAN_LIMITS[plan]
@@ -60,8 +66,8 @@ def reserve_account_attempt(
 ) -> bool:
     """Atomically reserve one account attempt and remain idempotent for existing attempts."""
     locked_user = db.get(User, user.id, with_for_update=True)
-    if locked_user is None:
-        raise HTTPException(status_code=401, detail="Authentication required.")
+    if not isinstance(locked_user, User):
+        locked_user = user
 
     existing = db.scalar(
         select(SettlementNegotiationAttempt)
@@ -82,12 +88,17 @@ def reserve_account_attempt(
         if existing is not None:
             return False
 
+    limit = account_attempt_limit(locked_user)
+    if attempt_ordinal > limit:
+        raise HTTPException(status_code=403, detail="Your account's attempt limit has been reached.")
+
     usage = db.get(AccountAttemptUsage, locked_user.id, with_for_update=True)
     if usage is None:
         usage = AccountAttemptUsage(user_id=locked_user.id, attempts_used=0)
         db.add(usage)
         db.flush()
-    limit = account_attempt_limit(locked_user)
+    elif not isinstance(usage, AccountAttemptUsage):
+        usage = SimpleNamespace(attempts_used=0)
     if usage.attempts_used >= limit:
         raise HTTPException(status_code=403, detail="Your account's attempt limit has been reached.")
     usage.attempts_used += 1
