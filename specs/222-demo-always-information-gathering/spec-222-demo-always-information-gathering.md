@@ -14,6 +14,10 @@
 - Existing browser-local demo draft and case state must be preserved.
 - `/demo/start?source=demo1` must resume the existing demo case in the wizard;
   it must not redirect a case with completed intake to the asset overview.
+- A verified signed-out user must always see `Log in` and `Get started`
+  throughout normal `Try the demo` navigation.
+- Activating `Try the demo` must not hide or mutate the signed-out `Get started`
+  control while entering or loading the demo wizard.
 - Modified-link behavior (for example Ctrl+click or opening in a new tab) remains
   native header-link behavior.
 
@@ -21,6 +25,7 @@
 
 - Unit-test the header click handler and `/demo/start` destination.
 - UAT-test signed-out entry from the homepage, Pricing, and the demo wizard.
+- Assert `Get started` is visible before and after signed-out demo entry.
 - UAT-test signed-in entry and verify demo wizard content plus authenticated
   account controls remain visible.
 - Verify repeated activation returns to step 0 without clearing demo state.

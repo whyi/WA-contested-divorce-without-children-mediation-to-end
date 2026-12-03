@@ -12,7 +12,15 @@ class DemoEntryRegressionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         page = response.text
         self.assertIn('demoEntryLink.addEventListener("click"', page)
-        self.assertIn('window.location.assign("/demo/start?source=demo1")', page)
+        self.assertIn(
+            'document.documentElement.dataset.headerSignedOut === "true"',
+            page,
+        )
+        self.assertIn(
+            'document.getElementById("account-entry").hidden = false;',
+            page,
+        )
+        self.assertIn('window.location.assign("/demo/start?source=demo1");', page)
         self.assertIn(
             'const target = `/demo/wizard?source=${demoSource}&demo_case_id=${encodeURIComponent(current.id)}`;',
             page,

@@ -2145,6 +2145,14 @@
           demoEntryLink.addEventListener("click", (event) => {
             if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
+            if (document.documentElement.dataset.headerSignedOut === "true"
+              && document.documentElement.dataset.headerSignedIn !== "true") {
+              document.documentElement.dataset.headerSignedOut = "true";
+              document.getElementById("account-entry").hidden = false;
+              document.getElementById("account-entry").style.display = "";
+              document.getElementById("login-entry").hidden = false;
+              document.getElementById("login-entry").style.display = "";
+            }
             window.location.assign("/demo/start?source=demo1");
           });
           const yourCaseLink = document.getElementById("your-case-entry");
@@ -7432,20 +7440,59 @@
           return `/demo?source=${demoSource}&demo_case_id=${encodeURIComponent(caseId)}`;
         }
 
-        function startGuidedDemo() {
+        async function clearDemoBrowserState() {
           try {
-            let current = demoCaseData || loadDemoCaseData();
-            if (!current) {
-              current = {
-                id: `demo-${createLocalId("case")}`,
-                title: "Sam and Alex's fictional case",
-                status: "in progress",
-                workflow_mode: "wizard",
-                attempt_ordinal: 1,
-                intake_complete: false,
-              };
-              saveDemoCaseData(current);
+            for (const key of Object.keys(window.localStorage)) {
+              if (key.startsWith("casework-demo-") || key === "casework-demo-cases-v1:demo1") {
+                window.localStorage.removeItem(key);
+              }
             }
+            window.localStorage.removeItem(demoCaseStorageKey);
+            window.localStorage.removeItem(legacyDemoCaseStorageKey);
+          } catch {
+            // A later demo entry attempt will still start with a fresh case in memory.
+          }
+          try {
+            const database = await openWizardDatabase();
+            await new Promise((resolve, reject) => {
+              const transaction = database.transaction("drafts", "readwrite");
+              const store = transaction.objectStore("drafts");
+              const keysRequest = store.getAllKeys();
+              keysRequest.onsuccess = () => {
+                for (const key of keysRequest.result) {
+                  if (typeof key === "string" && key.startsWith(`demo:${demoSource}:`)) {
+                    store.delete(key);
+                  }
+                }
+              };
+              transaction.oncomplete = () => resolve();
+              transaction.onerror = transaction.onabort = () => reject(
+                transaction.error || new Error("Could not clear the demo draft."),
+              );
+            });
+            database.close();
+          } catch {
+            // Browser-local storage may be unavailable or blocked.
+          }
+          if (!("indexedDB" in window)) return;
+          await new Promise((resolve) => {
+            const request = indexedDB.deleteDatabase("casework-demo-file-manager");
+            request.onsuccess = request.onblocked = request.onerror = () => resolve();
+          });
+        }
+
+        async function startGuidedDemo() {
+          try {
+            demoCaseData = null;
+            const current = {
+              id: `demo-${createLocalId("case")}`,
+              title: "Sam and Alex's fictional case",
+              status: "in progress",
+              workflow_mode: "wizard",
+              attempt_ordinal: 1,
+              intake_complete: false,
+            };
+            saveDemoCaseData(current);
             const target = `/demo/wizard?source=${demoSource}&demo_case_id=${encodeURIComponent(current.id)}`;
             window.location.replace(target);
           } catch (error) {
@@ -10318,7 +10365,7 @@
             && demoCaseData.current_draft.outcome === "accepted");
           const acceptedSelected = completion || (demoFileManagerMode
             && demoQuery.get("step") === "accepted" && accepted);
-          for (let ordinal = 1; ordinal <= (accepted ? settlementDemoAttemptOrdinal : demoAttemptLimit); ordinal += 1) {
+          for (let ordinal = 1; ordinal <= settlementDemoAttemptOrdinal; ordinal += 1) {
             const past = ordinal < settlementDemoAttemptOrdinal;
             const snapshot = demoCaseData?.attempt_snapshots?.[ordinal];
             const item = document.createElement("li");
