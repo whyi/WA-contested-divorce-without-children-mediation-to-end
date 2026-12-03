@@ -28,10 +28,14 @@ class PaidAccountEntitlementTests(unittest.TestCase):
         db.scalar.return_value = purchase.id
         case_with_depleted_credits = SimpleNamespace(attempt_credit_balance=0)
 
-        result = billing_routes.read_account_entitlement(user, db)
+        with patch("app.attempt_credits.account_attempt_usage_read", return_value={
+            "plan": "pro", "attempts_used": 4, "attempt_limit": 10, "attempts_remaining": 6,
+        }):
+            result = billing_routes.read_account_entitlement(user, db)
 
         self.assertEqual(result.status, "paid")
         self.assertEqual((result.plan, result.attempt_limit), ("pro", 10))
+        self.assertEqual((result.attempts_used, result.attempts_remaining), (4, 6))
         self.assertEqual(case_with_depleted_credits.attempt_credit_balance, 0)
         statement = str(db.scalar.call_args.args[0])
         self.assertIn("document_credit_ledger_entries.source_type = ", statement)
@@ -43,7 +47,10 @@ class PaidAccountEntitlementTests(unittest.TestCase):
         db = Mock()
         db.scalar.return_value = None
 
-        self.assertEqual(billing_routes.read_account_entitlement(user, db).status, "free")
+        with patch("app.attempt_credits.account_attempt_usage_read", return_value={
+            "plan": "free", "attempts_used": 0, "attempt_limit": 1, "attempts_remaining": 1,
+        }):
+            self.assertEqual(billing_routes.read_account_entitlement(user, db).status, "free")
 
     def test_free_account_transition_is_an_unchanged_no_op(self) -> None:
         user = SimpleNamespace(id=uuid4())
@@ -65,10 +72,19 @@ class PaidAccountEntitlementTests(unittest.TestCase):
             yield db
 
         app.dependency_overrides[get_db] = override_db
-        response = TestClient(app).get("/api/billing/account/entitlement")
+        with patch("app.attempt_credits.account_attempt_usage_read", return_value={
+            "plan": "free", "attempts_used": 1, "attempt_limit": 1, "attempts_remaining": 0,
+        }):
+            response = TestClient(app).get("/api/billing/account/entitlement")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "paid", "plan": "free", "attempt_limit": 1})
+        self.assertEqual(response.json(), {
+            "status": "paid",
+            "plan": "free",
+            "attempt_limit": 1,
+            "attempts_used": 1,
+            "attempts_remaining": 0,
+        })
 
     def test_ui_reads_server_status_and_offers_no_free_downgrade(self) -> None:
         page = (

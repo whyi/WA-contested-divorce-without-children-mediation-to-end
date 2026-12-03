@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.asset_overview import AssetOverviewRead, OVERVIEW_CATEGORIES, OverviewProposalRow, OverviewScenarioExport, with_case_milestones
 from app.attachment_limits import enforce_attachment_quota
-from app.attempt_credits import account_attempt_limit, reserve_account_attempt
+from app.attempt_credits import account_attempt_limit, account_attempt_usage_read, reserve_account_attempt
 from app.config import get_settings
 from app.auth_routes import require_current_user
 from app.case_access import resolve_case_access
@@ -55,6 +55,8 @@ class MediationState(BaseModel):
     revision: int = 0
     attempt_ordinal: int
     attempt_limit: int | None
+    attempts_used: int | None = None
+    attempts_remaining: int | None = None
     sent: bool = False
     outcome: Literal["counteroffer", "rejected", "accepted"] | None = None
     notes: str = ""
@@ -258,6 +260,9 @@ def get_mediation_state(
         response.headers["Cache-Control"] = "no-store"
         state = read_state(db, case, ordinal)
         state.attempt_limit = account_attempt_limit(user)
+        usage = account_attempt_usage_read(db, user)
+        state.attempts_used = int(usage["attempts_used"])
+        state.attempts_remaining = int(usage["attempts_remaining"])
         return state
     except SQLAlchemyError as error:
         db.rollback()
@@ -286,6 +291,9 @@ def update_mediation_state(
         response.headers["Cache-Control"] = "no-store"
         state = read_state(db, case, payload.attempt_ordinal)
         state.attempt_limit = account_attempt_limit(user)
+        usage = account_attempt_usage_read(db, user)
+        state.attempts_used = int(usage["attempts_used"])
+        state.attempts_remaining = int(usage["attempts_remaining"])
         if (payload.action == "complete" and state.completed and case.closed_at is not None) or (payload.action == "stop" and state.stopped):
             return state
         if payload.action == "stop":

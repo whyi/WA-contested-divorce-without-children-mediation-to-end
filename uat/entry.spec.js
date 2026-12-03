@@ -4608,7 +4608,9 @@ test.describe("Account inline rows and deletion dialog", () => {
       expect(actions.y).toBeGreaterThan(state.y + state.height);
       expect(actions.x + actions.width).toBeCloseTo(state.x + state.width, 0);
       await expect(page.locator("#account-profile dl > div:visible > dt")).toHaveText([
-        "First name", "Last name", "Email", "Password", "Your plan", "Your case",
+        "First name", "Last name", "Email", "Password",
+        "Attempts used", "Attempt limit", "Attempts remaining",
+        "Your plan", "Your case",
       ]);
       await expect(page.locator("#account-tools > section:not(#google-link-section)")).toHaveCount(1);
       await expect(page.locator("#google-link-section")).toBeHidden();
@@ -4650,7 +4652,9 @@ test.describe("Account inline rows and deletion dialog", () => {
     await expect(page.locator("#account-profile #account-active-case-section")).toBeVisible();
     await expect(page.locator("#closed-cases")).toBeHidden();
     await expect(page.locator("#account-profile dl > div:visible > dt")).toHaveText([
-      "First name", "Last name", "Email", "Password", "Your plan", "Your case",
+      "First name", "Last name", "Email", "Password",
+      "Attempts used", "Attempt limit", "Attempts remaining",
+      "Your plan", "Your case",
     ]);
     await expect(page.locator("#account-active-case-list")).toContainText("Active");
     await expect(page.locator("#account-active-case-list")).not.toContainText("Synthetic regression case");
@@ -6832,6 +6836,35 @@ for (const { plan, limit, outcome } of [
     fixture.verify();
   });
 }
+
+test("cross-case cumulative Essential limit shows popup when Next is pressed", async ({ page }) => {
+  const row = { key:"document:test", name:"Fictional home", kind:"asset", category:"Home equity",
+    description:"Fictional home", observed_date:"2026-01-01", acquisition_method:null,
+    ownership:"Joint", title_status:"joint", you_cents:5000, other_cents:5000, amount_cents:10000 };
+  const state = { revision:1, attempt_ordinal:2, attempt_limit:3,
+    attempts_used:3, attempts_remaining:0, sent:true, outcome:"counteroffer",
+    notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[], stopped:false, completed:false,
+    selection:{ expected_revision:1, attempt_ordinal:2, start_date:"2024-01-01", end_date:"2026-01-01",
+      community_share_bps:5000, proposal_date:"2026-01-01", proposal_rows:[row] },
+    counteroffer_basis:[], counteroffer_rows:[] };
+  const fixture = await installFixtures(page, { authenticated:true, extraReads:{
+    "/api/billing/account/entitlement":{ status:"paid", plan:"essential", attempt_limit:3,
+      attempts_used:3, attempts_remaining:0 },
+    [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:{
+      revision:1, overview:{ snapshots:[{ date:"2026-01-01", balances:[{
+        category:"Home equity", you_cents:5000, other_cents:5000,
+      }]}], document_assets:[], intake_assets:[] } },
+      attempts:[{ ordinal:2, frozen:true, profile:{ ...workspace.case } }] },
+    [`/cases/${caseId}/asset-mediation/2`]:state,
+  } });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await page.locator("#settlement-demo-add-counteroffer-case").click();
+  await expect(page.locator("#app-dialog")).toBeVisible();
+  await expect(page.locator("#app-dialog-title")).toHaveText("Attempt limit reached");
+  await expect(page.locator("#app-dialog-description")).toContainText("3 Essential account attempts");
+  await page.locator("#app-dialog-cancel").click();
+  fixture.verify();
+});
 
 test("attempt limit account navigation protects unsaved counteroffer edits", async ({ page }) => {
   const asset = manualIntakeAssetRows()[0];
