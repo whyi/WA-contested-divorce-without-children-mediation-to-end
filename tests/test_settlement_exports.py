@@ -491,7 +491,7 @@ class SettlementExportRouteTests(unittest.TestCase):
         schedule = load_workbook(workbook.path, data_only=False)
         self.assertEqual(
             schedule.sheetnames,
-            ["Property schedule", "Selected scenario", "Itemized proposal"],
+            ["Important review", "Property Division", "Scenario Assumptions"],
         )
         for response, required_member in (
             (docx, "word/document.xml"),
