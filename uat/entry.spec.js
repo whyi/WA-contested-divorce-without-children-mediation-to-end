@@ -1120,6 +1120,35 @@ test("Try the demo always enters Information gathering step 0", async ({ page })
   fixture.verify();
 });
 
+test("demo Information gathering retains created attempt circles", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.goto(`${origin}/demo/wizard?source=demo1&demo_case_id=demo-progress`);
+  await page.evaluate(() => {
+    window.localStorage.setItem("casework-demo-case-v2:demo1", JSON.stringify({
+      id: "demo-progress",
+      title: "Sam and Alex's fictional case",
+      attempt_ordinal: 2,
+      intake_complete: true,
+      attempt_snapshots: {
+        1: { ordinal: 1, sent: true, outcome: "counteroffer" },
+        2: { ordinal: 2, sent: false },
+      },
+      current_draft: { ordinal: 2, sent: false },
+    }));
+  });
+  await page.reload();
+  await expect(page.locator("#wizard-case-progress-list")).toContainText("Information gathering");
+  await expect(page.locator("#wizard-case-progress-list button")).toHaveCount(3);
+  await expect(page.locator("#wizard-case-progress-list button")).toHaveText([
+    "0Information gathering",
+    "11st Attempt",
+    "22nd Attempt",
+  ]);
+  await expect(page.locator("#wizard-case-progress-list [aria-current=\"step\"]"))
+    .toHaveAttribute("aria-label", "Information gathering");
+  fixture.verify();
+});
+
 test("Try the demo stays beside Pricing on every shared-header page", async ({ page }) => {
   for (const authenticated of [false, true]) {
     const fixture = await installFixtures(page, {
