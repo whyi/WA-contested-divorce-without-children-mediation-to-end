@@ -203,7 +203,33 @@ aws ecs update-service \
   --service "$service" \
   --task-definition "$app_task_definition" \
   --desired-count 1 >/dev/null
-aws ecs wait services-stable --region "$region" --cluster "$cluster" --services "$service"
+if ! aws ecs wait services-stable --region "$region" --cluster "$cluster" --services "$service"; then
+  aws ecs describe-services \
+    --region "$region" \
+    --cluster "$cluster" \
+    --services "$service" \
+    --query 'services[0].{deployments:deployments,events:events[0:10],runningCount:runningCount,pendingCount:pendingCount,desiredCount:desiredCount}' \
+    --output table >&2 || true
+  task_arns="$(
+    aws ecs list-tasks \
+      --region "$region" \
+      --cluster "$cluster" \
+      --service-name "$service" \
+      --desired-status STOPPED \
+      --query 'taskArns' \
+      --output text 2>/dev/null || true
+  )"
+  if [[ -n "$task_arns" ]]; then
+    aws ecs describe-tasks \
+      --region "$region" \
+      --cluster "$cluster" \
+      --tasks $task_arns \
+      --query 'tasks[].{taskArn:taskArn,stoppedReason:stoppedReason,stopCode:stopCode,containers:containers[].{name:name,reason:reason,exitCode:exitCode}}' \
+      --output table >&2 || true
+  fi
+  printf 'ECS application service did not stabilize on the requested task definition.\n' >&2
+  exit 255
+fi
 
 service_state="$(aws ecs describe-services \
   --region "$region" \
