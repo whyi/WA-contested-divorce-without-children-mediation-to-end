@@ -142,8 +142,10 @@ PY
       aws ecs describe-task-definition \
         --region "$region" \
         --task-definition "$bootstrap_task_definition" \
-        --query 'taskDefinition.containerDefinitions[?name==`bootstrap`].logConfiguration.options.`awslogs-group` | [0]' \
-        --output text 2>/dev/null || true
+        --query 'taskDefinition.containerDefinitions' \
+        --output json 2>/dev/null |
+      python3 -c 'import json,sys; data=json.load(sys.stdin); print(next((c.get("logConfiguration", {}).get("options", {}).get("awslogs-group","") for c in data if c.get("name")== "bootstrap"), ""))' 2>/dev/null ||
+      true
     )"
     if [[ -n "$log_group" && "$log_group" != "None" ]]; then
       printf 'Bootstrap CloudWatch log group: %s\n' "$log_group" >&2
