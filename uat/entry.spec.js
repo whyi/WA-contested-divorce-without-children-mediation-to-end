@@ -5306,14 +5306,14 @@ for (const width of [1280, 768, 390]) {
     await expect(page.locator("#case-assets-view")).toBeVisible();
     const attempt = await page.locator("#account-dashboard > .dashboard-panel").boundingBox();
     const attemptTopbar = await page.locator(".topbar").boundingBox();
+    const attemptNavigationHeight = await page.locator("#demo-case-navigation").evaluate(element =>
+      element.getBoundingClientRect().height
+    );
     const attemptDividerGap = await page.evaluate(() => {
       const nav = document.querySelector("#demo-case-navigation").getBoundingClientRect();
       const eyebrow = document.querySelector("#case-asset-layout .eyebrow").getBoundingClientRect();
       return eyebrow.top - nav.bottom;
     });
-    const attemptNavigationHeight = await page.locator("#demo-case-navigation").evaluate(element =>
-      element.getBoundingClientRect().height
-    );
     expect(Math.abs(wizard.width - attempt.width)).toBeLessThanOrEqual(1);
     expect(Math.abs(wizard.x - attempt.x)).toBeLessThanOrEqual(1);
     expect(Math.abs((wizard.y - wizardTopbar.y - wizardTopbar.height)
