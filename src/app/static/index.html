@@ -2129,7 +2129,6 @@
           const headerLinks = [
             ["brand-link", "home"],
             ["pricing-entry", "pricing"],
-            ["demo1-entry", "demo:demo1"],
             ["login-entry", "auth:login"],
             ["account-entry", "auth:signup"],
           ];
@@ -2142,6 +2141,12 @@
               window.scrollTo({ top: 0, behavior: "smooth" });
             });
           }
+          const demoEntryLink = document.getElementById("demo1-entry");
+          demoEntryLink.addEventListener("click", (event) => {
+            if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            window.location.assign("/demo/start?source=demo1");
+          });
           const yourCaseLink = document.getElementById("your-case-entry");
           yourCaseLink.addEventListener("click", (event) => {
             if (yourCaseLink.dataset.selfNavigationTarget !== "true"
@@ -7441,9 +7446,7 @@
               };
               saveDemoCaseData(current);
             }
-            const target = current.intake_complete === false
-              ? `/demo/wizard?source=${demoSource}&demo_case_id=${encodeURIComponent(current.id)}`
-              : demoAssetOverviewUrl(current.id);
+            const target = `/demo/wizard?source=${demoSource}&demo_case_id=${encodeURIComponent(current.id)}`;
             window.location.replace(target);
           } catch (error) {
             showDemoCaseStateError(error);

@@ -1057,28 +1057,22 @@ test("Try the demo never performs a second demo-header session mutation", async 
   }
 });
 
-test("repeated Try the demo click does not reload the current demo page", async ({ page }) => {
+test("Try the demo always enters Information gathering step 0", async ({ page }) => {
   const fixture = await installFixtures(page);
-  await page.goto(origin);
-  await expect(page.locator("#demo1-entry")).toBeVisible();
-
-  await page.locator("#demo1-entry").click();
-  await page.waitForURL(url => new URL(url).pathname.startsWith("/demo/"));
-  await expect(page.locator("#login-entry")).toBeVisible();
-  await expect(page.locator("#account-entry")).toBeVisible();
-
-  const beforeNavigationCount = await page.evaluate(() =>
-    performance.getEntriesByType("navigation").length,
-  );
-  const urlBefore = page.url();
-  await page.locator("#demo1-entry").click();
-  await page.waitForTimeout(300);
-  expect(page.url()).toBe(urlBefore);
-  expect(await page.evaluate(() =>
-    performance.getEntriesByType("navigation").length,
-  )).toBe(beforeNavigationCount);
-  await expect(page.locator("#login-entry")).toBeVisible();
-  await expect(page.locator("#account-entry")).toBeVisible();
+  for (const path of [
+    "/",
+    "/pricing",
+    "/demo/wizard?source=demo1&demo_case_id=synthetic",
+  ]) {
+    await page.goto(`${origin}${path}`);
+    await expect(page.locator("#demo1-entry")).toBeVisible();
+    await page.locator("#demo1-entry").click();
+    await page.waitForURL(url => new URL(url).pathname === "/demo/wizard");
+    await expect(page).toHaveURL(/\/demo\/wizard\?source=demo1&demo_case_id=/);
+    await expect(page.locator("#wizard-demo-title")).toHaveText("Information gathering demo");
+    await expect(page.locator("#wizard-case-progress-list")).toContainText("0");
+    await expect(page.locator("#wizard-case-progress-list")).toContainText("Information gathering");
+  }
   fixture.verify();
 });
 
