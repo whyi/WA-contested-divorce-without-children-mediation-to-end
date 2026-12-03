@@ -10457,6 +10457,70 @@
             : `Viewing ${caseAttemptLabel(settlementDemoAttemptOrdinal)} — current attempt`;
         }
 
+        function renderDemoWizardAttemptProgress() {
+          if (!demoWizardMode) return;
+          const list = document.getElementById("wizard-case-progress-list");
+          const status = document.getElementById("wizard-case-progress-status");
+          list.replaceChildren();
+
+          const intakeItem = document.createElement("li");
+          const intakeButton = document.createElement("button");
+          const intakeCircle = document.createElement("span");
+          const intakeLabel = document.createElement("span");
+          intakeButton.type = "button";
+          intakeButton.dataset.state = "current";
+          intakeButton.setAttribute("aria-current", "step");
+          intakeButton.setAttribute("aria-label", "Information gathering");
+          intakeCircle.className = "demo-attempt-circle";
+          intakeCircle.textContent = "0";
+          intakeCircle.setAttribute("aria-hidden", "true");
+          intakeLabel.className = "demo-attempt-progress-label";
+          intakeLabel.textContent = "Information gathering";
+          intakeButton.append(intakeCircle, intakeLabel);
+          intakeItem.append(intakeButton);
+          list.append(intakeItem);
+
+          const hasCreatedAttempt = Boolean(
+            demoCaseData?.intake_complete
+            || demoCaseData?.attempt_snapshots
+            || demoCaseData?.current_draft,
+          );
+          if (!hasCreatedAttempt) {
+            status.textContent = "Information gathering is the current step.";
+            return;
+          }
+
+          const attemptCount = Number.isInteger(demoCaseData?.attempt_ordinal)
+            ? demoCaseData.attempt_ordinal
+            : settlementDemoAttemptOrdinal;
+          for (let ordinal = 1; ordinal <= attemptCount; ordinal += 1) {
+            const snapshot = demoCaseData?.attempt_snapshots?.[ordinal];
+            const item = document.createElement("li");
+            const button = document.createElement("button");
+            const circle = document.createElement("span");
+            const label = document.createElement("span");
+            button.type = "button";
+            button.dataset.ordinal = String(ordinal);
+            button.dataset.state = "past";
+            button.disabled = false;
+            button.setAttribute("aria-label",
+              `${caseAttemptLabel(ordinal)}, ${snapshot ? "read-only" : "available"}`);
+            circle.className = "demo-attempt-circle";
+            circle.textContent = String(ordinal);
+            circle.setAttribute("aria-hidden", "true");
+            label.className = "demo-attempt-progress-label";
+            label.textContent = caseAttemptLabel(ordinal);
+            button.append(circle, label);
+            button.addEventListener("click", () => {
+              window.location.assign(demoAssetOverviewUrl(demoCurrentCaseId)
+                + `&attempt=${encodeURIComponent(String(ordinal))}`);
+            });
+            item.append(button);
+            list.append(item);
+          }
+          status.textContent = "Information gathering is the current step.";
+        }
+
         function viewDemoAttempt(ordinal, { navigate = false } = {}) {
           if (ordinal === settlementDemoViewingOrdinal) {
             if (navigate) document.getElementById("demo-attempt-view-status").focus();
@@ -15453,6 +15517,7 @@
         } else if (demoWizardMode) {
           document.body.dataset.demoPage = "wizard";
           wizardDemoPage.hidden = false;
+          renderDemoWizardAttemptProgress();
           void initializeWizardDraft().then(resetWizardScroll);
         } else {
           loadDashboardStatus({ isStartup: true });
