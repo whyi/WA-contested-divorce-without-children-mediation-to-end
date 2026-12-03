@@ -533,6 +533,11 @@ def _application_page(*, signed_in: bool = False) -> HTMLResponse:
     html = LOGIN_PAGE.read_text(encoding="utf-8")
     if signed_in:
         html = html.replace('<html lang="en">', '<html lang="en" data-header-session="verified">', 1)
+        html = html.replace('id="account-tools-link" href="/?view=account" hidden', 'id="account-tools-link" href="/?view=account"', 1)
+        html = html.replace('id="your-case-entry" href="/?view=case" hidden', 'id="your-case-entry" href="/?view=case"', 1)
+        html = html.replace('id="logout-button" type="button" hidden', 'id="logout-button" type="button"', 1)
+        html = html.replace('id="login-entry" href="/?auth=login"', 'id="login-entry" href="/?auth=login" hidden', 1)
+        html = html.replace('id="account-entry" href="/?auth=signup" hidden', 'id="account-entry" href="/?auth=signup" hidden', 1)
     return HTMLResponse(html, headers={"Cache-Control": "no-store", "Vary": "Cookie, Authorization"})
 
 

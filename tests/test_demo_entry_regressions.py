@@ -20,6 +20,9 @@ class DemoEntryRegressionTests(unittest.TestCase):
                     response = client.get(path)
                     self.assertEqual(response.status_code, 200)
                     self.assertIn('data-header-session="verified"', response.text)
+                    self.assertIn('id="account-tools-link" href="/?view=account"', response.text)
+                    self.assertNotIn('id="account-tools-link" href="/?view=account" hidden', response.text)
+                    self.assertIn('id="login-entry" href="/?auth=login" hidden', response.text)
 
     def test_demo_one_and_real_wizard_are_available(self) -> None:
         with patch("app.main.require_current_user"), TestClient(app, follow_redirects=False) as client:
