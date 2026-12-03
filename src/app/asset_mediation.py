@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.asset_overview import AssetOverviewRead, OVERVIEW_CATEGORIES, OverviewProposalRow, OverviewScenarioExport, with_case_milestones
 from app.attachment_limits import enforce_attachment_quota
-from app.attempt_credits import account_attempt_limit, require_attempt_within_plan
+from app.attempt_credits import account_attempt_limit, reserve_account_attempt
 from app.config import get_settings
 from app.auth_routes import require_current_user
 from app.case_access import resolve_case_access
@@ -202,6 +202,13 @@ def _new_attempt(
     db: Session, case: Case, user: User, ordinal: int, selection: OverviewScenarioExport,
     predecessor: SettlementNegotiationAttempt | None,
 ) -> SettlementNegotiationAttempt:
+    reserve_account_attempt(
+        db,
+        user,
+        case_id=case.id,
+        attempt_ordinal=ordinal,
+        predecessor_id=predecessor.id if predecessor is not None else None,
+    )
     result = {"source": "saved_asset_overview", "selection": selection.model_dump(mode="json", exclude={"proposal_rows"})}
     run = SettlementScenarioRun(
         id=uuid4(), case_id=case.id, user_id=user.id, user_id_snapshot=user.id,
@@ -447,7 +454,6 @@ def update_mediation_state(
             elif payload.action == "continue":
                 if state.outcome not in {"counteroffer", "rejected"} or state.selection is None:
                     raise HTTPException(status_code=409, detail="Record a counteroffer or rejection first.")
-                require_attempt_within_plan(user, ordinal + 1)
                 next_selection = state.selection.model_copy(update={"attempt_ordinal": ordinal + 1})
                 _new_attempt(db, case, user, ordinal + 1, next_selection, latest)
                 if continuing_reopened:

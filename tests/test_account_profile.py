@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.auth_routes import require_current_user
 from app.config import Settings
+from app.database import get_db
 from app.main import app
 
 
@@ -25,15 +26,23 @@ class AccountProfileTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
 
     def test_profile_returns_only_current_user_email_and_names_without_caching(self) -> None:
+        db = SimpleNamespace()
+        app.dependency_overrides[get_db] = lambda: db
         app.dependency_overrides[require_current_user] = lambda: SimpleNamespace(
             id=uuid4(),
             email="essential-test@localhost.invalid",
             first_name="Synthetic",
             last_name="User",
             password_hash="must-not-be-returned",
+            attempt_plan="essential",
         )
-
-        response = TestClient(app).get("/api/auth/account")
+        with patch("app.attempt_credits.account_attempt_usage_read", return_value={
+            "plan": "essential",
+            "attempts_used": 2,
+            "attempt_limit": 3,
+            "attempts_remaining": 1,
+        }):
+            response = TestClient(app).get("/api/auth/account")
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -42,6 +51,10 @@ class AccountProfileTests(unittest.TestCase):
                 "email": "essential-test@localhost.invalid",
                 "first_name": "Synthetic",
                 "last_name": "User",
+                "attempt_plan": "essential",
+                "attempts_used": 2,
+                "attempt_limit": 3,
+                "attempts_remaining": 1,
             },
         )
         self.assertEqual(response.headers["cache-control"], "no-store")

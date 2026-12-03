@@ -4,7 +4,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, model_validator
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from app.models import (
     Document,
     DocumentCreditLedgerEntry,
     MaterialImportItem,
+    SettlementNegotiationAttempt,
     User,
 )
 from app.storage import ObjectStorage
@@ -333,6 +334,35 @@ def delete_case_scope(
             detail="Case deletion is incomplete. Please retry to finish cleanup.",
         ) from error
     return True
+
+
+@router.get("/cases/{case_id}/permanent-deletion")
+def read_permanent_case_deletion_summary(
+    case_id: UUID,
+    user: User = Depends(require_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, int | str]:
+    _owner_case(db, case_id, user.id, lock=False)
+
+    from app.attempt_credits import account_attempt_usage_read
+
+    usage = account_attempt_usage_read(db, user)
+    case_attempts = db.scalar(
+        select(func.count(SettlementNegotiationAttempt.id)).where(
+            SettlementNegotiationAttempt.case_id == case_id
+        )
+    )
+    used = int(usage["attempts_used"])
+    limit = int(usage["attempt_limit"])
+    remaining = int(usage["attempts_remaining"])
+    return {
+        "plan": str(usage["plan"]),
+        "attempts_used": used,
+        "attempt_limit": limit,
+        "attempts_remaining": remaining,
+        "case_attempts_used": int(case_attempts or 0),
+        "attempts_remaining_after_deletion": remaining,
+    }
 
 
 def _anonymize_account_snapshots(db: Session, user_id: UUID) -> None:

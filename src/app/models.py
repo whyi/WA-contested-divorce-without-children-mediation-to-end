@@ -941,6 +941,31 @@ class CaseProfileFactEvent(Base):
     )
 
 
+class AccountAttemptUsage(Base):
+    __tablename__ = "account_attempt_usage"
+    __table_args__ = (
+        CheckConstraint("attempts_used >= 0", name="ck_account_attempt_usage_attempts_used"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    attempts_used: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default=text("0"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (

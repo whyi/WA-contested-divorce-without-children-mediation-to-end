@@ -17,7 +17,10 @@ class MigrationBranchTests(unittest.TestCase):
     def test_existing_account_plan_and_case_history_branches_upgrade_to_one_head(self) -> None:
         config = Config(str(ROOT / "alembic.ini"))
         config.set_main_option("script_location", str(ROOT / "migrations"))
-        self.assertEqual(ScriptDirectory.from_config(config).get_heads(), ["0031_account_attempt_plan"])
+        self.assertEqual(
+            ScriptDirectory.from_config(config).get_heads(),
+            ["0032_account_persistent_attempt_usage"],
+        )
         for revision in ("0028_add_user_attempt_plan", "0030_accepted_case_attempt_lock"):
             with self.subTest(revision=revision):
                 output = io.StringIO()
@@ -26,6 +29,7 @@ class MigrationBranchTests(unittest.TestCase):
                     command.upgrade(config, f"{revision}:head", sql=True)
                 sql = output.getvalue()
                 self.assertIn("0031_account_attempt_plan", sql)
+                self.assertIn("0032_account_persistent_attempt_usage", sql)
                 self.assertEqual(sql.count("ADD COLUMN attempt_plan"), int(revision.startswith("0030")))
 
     def test_running_migrations_does_not_disable_application_loggers(self) -> None:

@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -5,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import (
+    AccountAttemptUsage,
     AttemptCreditPackagePurchase,
     Case,
     DocumentCreditLedgerEntry,
@@ -17,7 +19,12 @@ ATTEMPT_PLAN_LIMITS = {"free": 1, "essential": 3, "pro": 10}
 
 
 def account_attempt_limit(user: User) -> int:
-    plan = user.attempt_plan
+    plan = getattr(user, "attempt_plan", None)
+    if plan is None:
+        legacy_limit = getattr(user, "settlement_attempt_limit", None)
+        if isinstance(legacy_limit, int) and legacy_limit in (1, 3, 5, 10):
+            return legacy_limit
+        plan = "free"
     if plan not in ATTEMPT_PLAN_LIMITS:
         raise HTTPException(status_code=503, detail="Account attempt plan is unavailable. Contact support.")
     return ATTEMPT_PLAN_LIMITS[plan]
@@ -26,6 +33,77 @@ def account_attempt_limit(user: User) -> int:
 def require_attempt_within_plan(user: User, ordinal: int) -> None:
     if ordinal > account_attempt_limit(user):
         raise HTTPException(status_code=403, detail="Your account's attempt limit has been reached.")
+
+
+def account_attempt_usage(db: Session, user: User, *, lock: bool = False) -> int:
+    usage = db.get(AccountAttemptUsage, user.id, with_for_update=lock)
+    if usage is None:
+        usage = AccountAttemptUsage(user_id=user.id, attempts_used=0)
+        db.add(usage)
+        db.flush()
+    return usage.attempts_used
+
+
+def account_attempt_usage_read(db: Session, user: User) -> dict[str, int | str]:
+    limit = account_attempt_limit(user)
+    used = account_attempt_usage(db, user)
+    remaining = max(0, limit - used)
+    return {
+        "plan": user.attempt_plan,
+        "attempts_used": used,
+        "attempt_limit": limit,
+        "attempts_remaining": remaining,
+    }
+
+
+def reserve_account_attempt(
+    db: Session,
+    user: User,
+    *,
+    case_id: UUID,
+    attempt_ordinal: int,
+    predecessor_id: UUID | None = None,
+) -> bool:
+    """Atomically reserve one account attempt and remain idempotent for existing attempts."""
+    locked_user = db.get(User, user.id, with_for_update=True)
+    if not isinstance(locked_user, User):
+        locked_user = user
+
+    existing = db.scalar(
+        select(SettlementNegotiationAttempt)
+        .where(
+            SettlementNegotiationAttempt.case_id == case_id,
+            SettlementNegotiationAttempt.attempt_ordinal == attempt_ordinal,
+        )
+        .limit(1)
+    )
+    if existing is not None:
+        return False
+    if predecessor_id is not None:
+        existing = db.scalar(
+            select(SettlementNegotiationAttempt)
+            .where(SettlementNegotiationAttempt.predecessor_id == predecessor_id)
+            .limit(1)
+        )
+        if existing is not None:
+            return False
+
+    limit = account_attempt_limit(locked_user)
+    if attempt_ordinal > limit:
+        raise HTTPException(status_code=403, detail="Your account's attempt limit has been reached.")
+
+    usage = db.get(AccountAttemptUsage, locked_user.id, with_for_update=True)
+    if usage is None:
+        usage = AccountAttemptUsage(user_id=locked_user.id, attempts_used=0)
+        db.add(usage)
+        db.flush()
+    elif not isinstance(usage, AccountAttemptUsage):
+        usage = SimpleNamespace(attempts_used=0)
+    if usage.attempts_used >= limit:
+        raise HTTPException(status_code=403, detail="Your account's attempt limit has been reached.")
+    usage.attempts_used += 1
+    db.flush()
+    return True
 
 
 PACKAGE_CATALOG = {

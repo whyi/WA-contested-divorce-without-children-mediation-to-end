@@ -8,10 +8,65 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app import attempt_credits, billing_routes
-from app.models import AttemptCreditPackagePurchase, Case, DocumentCreditLedgerEntry
+from app.models import (
+    AccountAttemptUsage,
+    AttemptCreditPackagePurchase,
+    Case,
+    DocumentCreditLedgerEntry,
+)
 
 
 class AttemptCreditPolicyTests(unittest.TestCase):
+    def test_account_attempt_limits_apply_from_first_attempt_for_free_essential_and_pro(self) -> None:
+        for plan, limit in (("free", 1), ("essential", 3), ("pro", 10)):
+            with self.subTest(plan=plan):
+                user = SimpleNamespace(id=uuid4(), attempt_plan=plan)
+                usage = AccountAttemptUsage(user_id=user.id, attempts_used=0)
+                db = Mock()
+                db.get.side_effect = [user, usage]
+                db.scalar.return_value = None
+
+                reserved = attempt_credits.reserve_account_attempt(
+                    db,
+                    user,
+                    case_id=uuid4(),
+                    attempt_ordinal=1,
+                )
+
+                self.assertTrue(reserved)
+                self.assertEqual(usage.attempts_used, 1)
+                self.assertEqual(attempt_credits.account_attempt_limit(user), limit)
+
+    def test_account_attempt_reservation_is_idempotent_and_failure_does_not_consume(self) -> None:
+        user = SimpleNamespace(id=uuid4(), attempt_plan="free")
+        existing = SimpleNamespace(id=uuid4())
+        usage = AccountAttemptUsage(user_id=user.id, attempts_used=0)
+        db = Mock()
+        db.get.side_effect = [user, usage]
+        db.scalar.return_value = existing
+
+        reserved = attempt_credits.reserve_account_attempt(
+            db,
+            user,
+            case_id=uuid4(),
+            attempt_ordinal=1,
+        )
+        self.assertFalse(reserved)
+        self.assertEqual(usage.attempts_used, 0)
+
+        db.reset_mock()
+        db.get.side_effect = [user, usage]
+        db.scalar.return_value = None
+        usage.attempts_used = 1
+        with self.assertRaises(HTTPException) as raised:
+            attempt_credits.reserve_account_attempt(
+                db,
+                user,
+                case_id=uuid4(),
+                attempt_ordinal=1,
+            )
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertEqual(usage.attempts_used, 1)
     def test_first_successful_case_finalization_is_free(self) -> None:
         case = SimpleNamespace(id=uuid4(), first_finalization_used=False, attempt_credit_balance=0)
         actor = SimpleNamespace(id=uuid4())
@@ -210,6 +265,29 @@ class AttemptCreditPolicyTests(unittest.TestCase):
         self.assertIn("finalized_at IS NOT NULL", sql)
         self.assertNotIn("DELETE FROM", sql.upper())
         self.assertFalse(hasattr(Case, "subscription_plan"))
+
+    def test_account_attempt_usage_migration_is_additive_and_backfills_conservatively(self) -> None:
+        migration_path = (
+            Path(__file__).parents[1]
+            / "migrations"
+            / "versions"
+            / "0032_account_persistent_attempt_usage.py"
+        )
+        spec = importlib.util.spec_from_file_location("migration_0032", migration_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(module.down_revision, "0031_account_attempt_plan")
+
+        with patch.object(module, "op") as op:
+            module.upgrade()
+
+        created = op.create_table.call_args
+        self.assertEqual(created.args[0], "account_attempt_usage")
+        sql = "\n".join(str(call.args[0]) for call in op.execute.call_args_list)
+        self.assertIn("SELECT users.id, 0", sql)
+        self.assertIn("COUNT(DISTINCT attempts.id)", sql)
+        self.assertIn("memberships.role = 'owner'", sql)
+        self.assertNotIn("DELETE FROM", sql.upper())
 
 
 if __name__ == "__main__":

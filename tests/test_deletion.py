@@ -21,10 +21,12 @@ from app.deletion import (
     delete_case_scope,
     delete_document_scope,
     import_item_tombstone_id,
+    read_permanent_case_deletion_summary,
     router,
 )
 from app.deletion_ledger import reconcile_deletion_ledger
 from app.models import (
+    AccountAttemptUsage,
     Case,
     CaseDelegationInvitation,
     CaseLifecycleEvent,
@@ -194,6 +196,24 @@ class PermanentDeletionTests(unittest.TestCase):
             ).confirmation,
             ACCOUNT_CONFIRMATION,
         )
+
+    def test_case_deletion_summary_preserves_account_attempt_usage(self) -> None:
+        self.owner.attempt_plan = "essential"
+        self.db.add(AccountAttemptUsage(user_id=self.owner.id, attempts_used=2))
+        self.db.commit()
+
+        summary = read_permanent_case_deletion_summary(
+            self.case.id,
+            self.owner,
+            self.db,
+        )
+
+        self.assertEqual(summary["plan"], "essential")
+        self.assertEqual(summary["attempts_used"], 2)
+        self.assertEqual(summary["attempt_limit"], 3)
+        self.assertEqual(summary["attempts_remaining"], 1)
+        self.assertEqual(summary["case_attempts_used"], 0)
+        self.assertEqual(summary["attempts_remaining_after_deletion"], 1)
 
     def test_account_creation_barrier_blocks_disabled_or_tombstoned_accounts(self) -> None:
         self.owner.status = "disabled"
