@@ -169,6 +169,17 @@ PY
           --query 'events[].message' \
           --output text >&2 || true
       done
+      start_time="$(
+        python3 -c 'import time; print(int((time.time() - 900) * 1000))'
+      )"
+      printf 'Bootstrap CloudWatch recent events:\n' >&2
+      aws logs filter-log-events \
+        --region "$region" \
+        --log-group-name "$log_group" \
+        --start-time "$start_time" \
+        --limit 100 \
+        --query 'events[].message' \
+        --output text >&2 || true
     fi
     printf 'UAT bootstrap task failed; inspect its redacted CloudWatch logs.\n' >&2
     exit 1
