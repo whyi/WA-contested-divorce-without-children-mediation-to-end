@@ -29,6 +29,7 @@ jobs:
       UAT_GOOGLE_CLIENT_ID: ${{ vars.UAT_GOOGLE_CLIENT_ID }}
       UAT_GOOGLE_CLIENT_SECRET_ARN: ${{ vars.UAT_GOOGLE_CLIENT_SECRET_ARN }}
       UAT_PREVIEW_MEMBERSHIP_LOCK: "true"
+      UAT_CONTINUE_ON_BOOTSTRAP_FAILURE: "true"
     steps:
       - uses: actions/checkout@v4
         with:
