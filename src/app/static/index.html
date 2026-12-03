@@ -1476,7 +1476,10 @@
       .asset-milestone-manager summary:focus-visible, .asset-milestone-marker:focus-visible { outline:3px solid rgba(47, 102, 82, .35); outline-offset: 3px; }
       .asset-milestone-manager-content { padding: 0 16px 16px; }
       .asset-milestone-manager-content > p, .asset-milestone-guidance { color:var(--muted); font-size: 12px; line-height: 1.55; }
-      .asset-milestone-form, .asset-milestone-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+      .asset-milestone-manager-content > p { margin: 0 0 14px; }
+      #custom-milestone-entry h4 { margin: 18px 0 6px; text-align: left; }
+      #custom-milestone-entry > p { margin: 0 0 12px; text-align: left; }
+      .asset-milestone-form, .asset-milestone-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; align-items: end; text-align: left; }
       .asset-milestone-field { display: grid; gap: 5px; min-width: 0; color:var(--theme-text-405349); font-size: 12px; font-weight: 700; }
       .asset-milestone-field input, .asset-milestone-field select { width: 100%; min-height: 40px; padding: 8px 10px; border:1px solid var(--theme-border-cbd8cc); border-radius: 6px; background:var(--theme-background-fff); color:var(--theme-text-24352b); font: inherit; font-weight: 400; }
       .asset-milestone-field input:focus-visible, .asset-milestone-field select:focus-visible, .asset-milestone-button:focus-visible, .asset-milestone-select:focus-visible, .asset-milestone-list button:focus-visible { outline:3px solid rgba(47, 102, 82, .35); outline-offset: 2px; }
@@ -1486,7 +1489,7 @@
       .asset-milestone-button.danger { color:var(--theme-text-8a3026); }
       .asset-milestone-error { grid-column: 1 / -1; min-height: 18px; margin: 0 !important; color:var(--theme-text-8a3026) !important; font-size: 12px !important; }
       .asset-milestone-list { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
-      .asset-milestone-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px; border:1px solid var(--theme-border-e3e9e3); border-radius: 7px; text-align: left; }
+      .asset-milestone-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 68px; padding: 12px; border:1px solid var(--theme-border-e3e9e3); border-radius: 7px; text-align: left; }
       .asset-milestone-item-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, .7fr); gap: 8px; }
       .asset-milestone-item-fields > .asset-milestone-guidance { grid-column: 1 / -1; text-align: left; }
       .asset-milestone-item-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-left: auto; text-align: right; }
@@ -5606,6 +5609,21 @@
               });
             });
             actions.append(edit);
+            if (!["marriage", "petition"].includes(milestone.id)) {
+              const remove = document.createElement("button");
+              remove.type = "button";
+              remove.className = "asset-milestone-button danger";
+              remove.textContent = "Remove";
+              remove.disabled = settlementDemoAttemptFrozen;
+              remove.addEventListener("click", () => {
+                if (selectedAssetMilestoneId === milestone.id) selectedAssetMilestoneId = "";
+                const label = milestone.label;
+                standardMilestones.splice(standardMilestones.indexOf(milestone), 1);
+                refreshAssetMilestones();
+                assetMilestoneStatus.textContent = `${label} was removed from this preview. Nothing was sent or saved.`;
+              });
+              actions.append(remove);
+            }
             if (!requiredMilestone) {
               const remove = document.createElement("button");
               remove.type = "button";
@@ -13162,6 +13180,21 @@
               });
             });
             actions.append(edit);
+            if (!["marriage", "petition"].includes(milestone.id)) {
+              const remove = document.createElement("button");
+              remove.type = "button";
+              remove.className = "asset-milestone-button danger";
+              remove.textContent = "Remove";
+              remove.disabled = settlementDemoAttemptFrozen;
+              remove.addEventListener("click", () => {
+                if (selectedAssetMilestoneId === milestone.id) selectedAssetMilestoneId = "";
+                const label = milestone.label;
+                standardMilestones.splice(standardMilestones.indexOf(milestone), 1);
+                refreshAssetMilestones();
+                assetMilestoneStatus.textContent = `${label} was removed from this preview. Nothing was sent or saved.`;
+              });
+              actions.append(remove);
+            }
             item.append(summary, actions);
             standardMilestoneList.append(item);
           }

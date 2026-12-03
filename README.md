@@ -148,7 +148,15 @@ docker compose -f docker-compose.local-test.yml up -d --build
 docker compose -f docker-compose.local-test.yml run --rm seed-account
 ```
 
-Open `https://192.168.1.17:8444/?auth=login`, accept only the local certificate warning, enter `local-test@example.com`, select Continue, then sign in with the password in `.local-tls/local-test-password`. The same seed also provisions `essential-test@localhost.invalid` with that same password, a separate case, paid/Essential entitlement and five local test credits. Its one-time grant is explicitly synthetic, not a Stripe payment; rerunning does not refill spent credits or change existing work or passwords. Both addresses are fictional test identifiers with verified seeded accounts. The reserved `.invalid` login is accepted only in the isolated local-test database.
+Open `https://192.168.1.17:8444/?auth=login`, accept only the local certificate warning, enter `local-test@example.com`, select Continue, then sign in with the password in `.local-tls/local-test-password`. The same seed also provisions `essential-test@localhost.invalid` and `essential-preview@example.com` with that same password, separate cases, paid/Essential entitlements and five local test credits each. Each one-time grant is explicitly synthetic, not a Stripe payment; rerunning does not refill spent credits or change existing work or passwords. These addresses are fictional test identifiers with verified seeded accounts. The reserved `.invalid` login is accepted only in the isolated local-test database.
+
+For the `https://192.168.1.17:8002` persistent preview environment, use
+`essential-preview@example.com` with `essential-preview-test-password`. This
+fictional account has its own case and five Essential test credits.
+The persistent preview environment also provides `pro-preview@example.com`
+with `pro-preview-test-password` and `preview@example.com` with
+`preview-test-password`. All three preview accounts use demo intake prefill
+for newly created cases.
 
 New email signup uses Verify email beside the address and a five-minute token before account creation. Local verification messages appear at `http://127.0.0.1:8026` on the Docker host; use VS Code port forwarding for remote development. This inbox is deliberately not exposed to the LAN, and messages do not reach real email addresses. Hosted deployments need working SMTP settings.
 
