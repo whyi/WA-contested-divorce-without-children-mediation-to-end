@@ -1146,6 +1146,8 @@ test("demo Information gathering retains created attempt circles", async ({ page
   ]);
   await expect(page.locator("#wizard-case-progress-list [aria-current=\"step\"]"))
     .toHaveAttribute("aria-label", "Information gathering");
+  await expect(page.locator('#wizard-case-progress-list [aria-label="Information gathering"] [data-intake-label="true"] span'))
+    .toHaveText(["Information", "gathering"]);
   await expect(page.locator('#wizard-case-progress-list button[data-ordinal="1"]'))
     .toHaveAttribute("data-state", "past");
   await expect(page.locator('#wizard-case-progress-list button[data-ordinal="2"]'))
@@ -1188,6 +1190,19 @@ test("Get started stays hidden until a public-page session check confirms sign-o
   for (const path of ["/pricing", "/?auth=login", "/?auth=signup"]) {
     await page.goto(`${origin}${path}`);
     await expect(page.locator("#account-entry")).toBeVisible();
+    const alignment = await page.locator("#account-entry").evaluate((entry) => {
+      const text = entry.firstChild;
+      const arrow = entry.querySelector(".arrow");
+      const textRect = document.createRange();
+      textRect.selectNodeContents(text);
+      const textBox = textRect.getBoundingClientRect();
+      const arrowBox = arrow.getBoundingClientRect();
+      return {
+        textCenter: textBox.y + textBox.height / 2,
+        arrowCenter: arrowBox.y + arrowBox.height / 2,
+      };
+    });
+    expect(Math.abs(alignment.textCenter - alignment.arrowCenter)).toBeLessThanOrEqual(1);
   }
   fixture.verify();
 });
