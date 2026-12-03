@@ -619,6 +619,21 @@
       .account-status { min-height: 18px; margin: 3px 0 0; color:var(--theme-text-526459); font-size: 11px; line-height: 1.5; }
       .account-status[data-kind="error"] { color:var(--theme-text-a1382d); }
       .account-status[data-kind="success"] { color:var(--theme-text-286343); }
+      .preview-membership-banner {
+        width: 100%;
+        box-sizing: border-box;
+        margin: 0 0 14px;
+        padding: 12px 14px;
+        border: 1px solid #b64232;
+        border-radius: 7px;
+        background: #f8e8e5;
+        color: #7f241d;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1.45;
+      }
+      .preview-membership-banner strong { display: block; margin-bottom: 2px; }
+      .preview-membership-banner[hidden] { display: none; }
       .account-footnote { margin: 14px 0 0; color:var(--theme-text-808b83); font-size: 10px; line-height: 1.6; }
 
       .hero {
@@ -2411,6 +2426,10 @@
             <h1 id="pricing-title">Choose the room you need.</h1>
             <p>One-time pricing for each case. No subscriptions, renewals, or monthly fees.</p>
           </header>
+          <div class="preview-membership-banner" data-preview-membership-banner role="alert" hidden>
+            <strong>Membership unavailable</strong>
+            Preview version does not support membership
+          </div>
           <div class="pricing-grid">
             <article class="pricing-card">
               <h2>Free</h2>
@@ -2470,6 +2489,10 @@
                 </div>
                 <div class="form-divider" aria-hidden="true">or</div>
                 <form class="account-form" id="email-entry-form">
+                  <div class="preview-membership-banner" data-preview-membership-banner role="alert" hidden>
+                    <strong>Membership unavailable</strong>
+                    Preview version does not support membership
+                  </div>
                   <label for="entry-email">Email address
                     <input id="entry-email" name="email" type="email" autocomplete="email" maxlength="320" placeholder="Email address" required>
                   </label>
@@ -2477,6 +2500,10 @@
                 </form>
               </div>
               <form class="account-form" id="signup-form" hidden>
+                <div class="preview-membership-banner" data-preview-membership-banner role="alert" hidden>
+                  <strong>Membership unavailable</strong>
+                  Preview version does not support membership
+                </div>
                 <div class="auth-email-row">
                   <label for="signup-email">Email address
                     <input id="signup-email" name="email" type="email" autocomplete="email" maxlength="320" required>
@@ -2508,6 +2535,10 @@
                 <button class="auth-back" id="auth-use-login" type="button">Already have an account? Log in</button>
               </form>
               <form class="account-form" id="login-form" hidden>
+                <div class="preview-membership-banner" data-preview-membership-banner role="alert" hidden>
+                  <strong>Membership unavailable</strong>
+                  Preview version does not support membership
+                </div>
                 <label for="login-email">Email or username
                   <input id="login-email" name="email" type="text" autocomplete="username" maxlength="320" readonly required>
                 </label>
@@ -2518,6 +2549,10 @@
                 <button class="auth-back" id="auth-create-account" type="button">New here? Create an account</button>
               </form>
               <form class="account-form" id="verify-form" hidden>
+                <div class="preview-membership-banner" data-preview-membership-banner role="alert" hidden>
+                  <strong>Membership unavailable</strong>
+                  Preview version does not support membership
+                </div>
                 <label for="verify-email">Email address
                   <input id="verify-email" name="email" type="email" autocomplete="email" maxlength="320" required>
                 </label>
@@ -2528,6 +2563,10 @@
                 <button class="account-tab" id="resend-verification" type="button">Resend verification email</button>
               </form>
               <form class="account-form" id="reset-form" aria-label="Reset your password" hidden>
+                <div class="preview-membership-banner" data-preview-membership-banner role="alert" hidden>
+                  <strong>Membership unavailable</strong>
+                  Preview version does not support membership
+                </div>
                 <h3>Reset your password</h3>
                 <label for="reset-email">Email address
                   <input id="reset-email" type="email" autocomplete="email" maxlength="320" required>
@@ -2808,6 +2847,10 @@
                   <p class="product-boundary-disclosure" role="note">Proposed disclosure — pending qualified counsel review: These are unsigned drafts based on your entered assumptions and terms, not legal advice or representation; no correctness, fairness, acceptance, or outcome is guaranteed. Review every source, assumption, calculation, and term. Downloading is not delivery or filing. You provide the reviewed final proposal to your mediator; the product does not deliver proposal documents or verify receipt.</p>
                   <p id="settlement-document-credit-status" role="status" aria-live="polite">Preview, editing, and proposal drafts are free. Checking this case's attempt-credit balance…</p>
                   <p id="account-entitlement-status" role="status" aria-live="polite">Checking account purchase status…</p>
+                  <div class="preview-membership-banner" data-preview-membership-banner role="alert" hidden>
+                    <strong>Membership unavailable</strong>
+                    Preview version does not support membership
+                  </div>
                   <div class="settlement-export-actions" id="attempt-credit-packages" aria-label="One-time attempt-credit packages"></div>
                   <p>One-time packages: 5 credits for USD $5 or 10 credits for USD $8, plus applicable tax calculated, displayed, and collected by Stripe Tax. Stripe emails the payment receipt. Full package refunds are available within 30 days only if no credit from that package has been used; if any package credit has been used, that package is not refundable. A separate service-failure credit restoration is unaffected. You may buy another package only when this case's balance is zero. No monthly subscription.</p>
                   <section aria-labelledby="attempt-credit-purchase-history-title">
@@ -3436,6 +3479,45 @@
         let resetResendAt = 0;
         let resetTimer = null;
         let resetBusy = false;
+        let previewMembershipLock =
+          document.documentElement.dataset.previewMembershipLock === "true";
+        function applyPreviewMembershipLock() {
+          if (!previewMembershipLock) return;
+          document.querySelectorAll("[data-preview-membership-banner]").forEach((banner) => {
+            banner.hidden = false;
+          });
+          document.querySelectorAll(
+            "#auth-entry-content input, #auth-entry-content button, "
+            + "#auth-entry-content a, #account .account-form input, "
+            + "#account .account-form button, #account .account-form a, "
+            + "#google-consent button, #google-consent a, "
+            + "#pricing-page a, #pricing-page button, "
+            + "#attempt-credit-packages button, #attempt-credit-packages a"
+          ).forEach((control) => {
+            if (control.matches("input, button")) control.disabled = true;
+            if (control.matches("a")) {
+              control.setAttribute("aria-disabled", "true");
+              control.addEventListener("click", (event) => event.preventDefault(), { once: false });
+            }
+          });
+          document.querySelectorAll("#pricing-page a, #attempt-credit-packages a").forEach((link) => {
+            link.addEventListener("click", (event) => event.preventDefault());
+          });
+        }
+        applyPreviewMembershipLock();
+        const previewMembershipObserver = previewMembershipLock
+          ? new MutationObserver(applyPreviewMembershipLock)
+          : null;
+        if (previewMembershipObserver) {
+          previewMembershipObserver.observe(document.getElementById("account"), {
+            childList: true,
+            subtree: true,
+          });
+          previewMembershipObserver.observe(document.getElementById("pricing-page"), {
+            childList: true,
+            subtree: true,
+          });
+        }
         const googleButton = document.getElementById("google-signin");
         const googleStatus = document.getElementById("google-status");
         const accountSection = document.getElementById("account");
@@ -9901,6 +9983,15 @@
             });
             if (!response.ok) return;
             const result = await response.json();
+            if (result.preview_membership_lock === true) {
+              previewMembershipLock = true;
+              applyPreviewMembershipLock();
+              const previewMembershipSupportObserver = new MutationObserver(applyPreviewMembershipLock);
+              previewMembershipSupportObserver.observe(document.body, {
+                childList: true,
+                subtree: true,
+              });
+            }
             const contactUrl = new URL(result.contact_url || "");
             if (contactUrl.protocol === "https:") {
               failureSupportContactUrl = contactUrl.href;

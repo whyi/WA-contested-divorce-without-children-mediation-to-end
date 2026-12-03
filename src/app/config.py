@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     settlement_planning_data_handling_notice: str | None = None
     support_contact_url: str | None = None
     auth_enabled: bool = False
+    preview_membership_lock: bool = False
     case_data_enabled: bool = False
     case_materials_enabled: bool = False
     demo_mode_enabled: bool = False

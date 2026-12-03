@@ -148,7 +148,7 @@ const missingWizardAttempt = {
   report: null,
 };
 
-async function installFixtures(page, { mode = null, hasCase = true, authenticated = false, dashboardStatus = 200, dashboardDelay = 0, loginStatus = 200, loginResponse = null, workspaceStarted = false, intake = {}, wizardAttempt = missingWizardAttempt, extraReads = {}, mutationHandler = null } = {}) {
+async function installFixtures(page, { mode = null, hasCase = true, authenticated = false, dashboardStatus = 200, dashboardDelay = 0, loginStatus = 200, loginResponse = null, workspaceStarted = false, intake = {}, wizardAttempt = missingWizardAttempt, extraReads = {}, mutationHandler = null, previewMembershipLock = false } = {}) {
   let signedIn = authenticated;
   const unexpected = [];
   const requests = [];
@@ -177,6 +177,12 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
           .replace('id="logout-button" type="button" hidden', 'id="logout-button" type="button"')
           .replace('id="login-entry" href="/?auth=login"', 'id="login-entry" href="/?auth=login" hidden')
         : html;
+      if (previewMembershipLock) {
+        responseHtml = responseHtml.replace(
+          '<html lang="en"',
+          '<html lang="en" data-preview-membership-lock="true"',
+        );
+      }
       if (!signedIn && path.startsWith("/demo/")) {
         responseHtml = responseHtml
           .replace('<html lang="en">', '<html lang="en" data-header-signed-out="true">')
@@ -262,7 +268,7 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
           attempts_remaining: 1,
         },
         "/api/v1/closed-cases": { cases: [] },
-        "/api/v1/support/config": { contact_url: null },
+        "/api/v1/support/config": { contact_url: null, preview_membership_lock: previewMembershipLock },
         "/api/billing/packages": { packages: [] },
         "/api/billing/account/entitlement": { status: "free" },
         [`/api/billing/cases/${caseId}/purchases`]: { purchases: [] },
@@ -3960,6 +3966,29 @@ test("direct closed-case view rejects a case that is no longer listed as closed"
   await expect(page.locator("#dashboard-error")).toContainText("not currently listed as closed");
   expect(fixture.requests).not.toContain(`GET /cases/${caseId}/workspace`);
   expect(fixture.requests.filter(request => !request.startsWith("GET "))).toEqual([]);
+  fixture.verify();
+});
+
+test("preview membership lock shows the banner and disables login and signup controls", async ({ page }) => {
+  const fixture = await installFixtures(page, { previewMembershipLock: true });
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const path of ["/?auth=login", "/?auth=signup", "/?auth=reset"]) {
+      await page.goto(`${origin}${path}`);
+      await expect(page.locator('[data-preview-membership-banner]:visible')).toContainText(
+        "Preview version does not support membership",
+      );
+      const controls = page.locator(
+        "#account .account-form:visible input, "
+        + "#account .account-form:visible button, "
+        + "#google-signin",
+      );
+      expect(await controls.count()).toBeGreaterThan(0);
+      for (let index = 0; index < await controls.count(); index += 1) {
+        await expect(controls.nth(index)).toBeDisabled();
+      }
+    }
+  }
   fixture.verify();
 });
 
