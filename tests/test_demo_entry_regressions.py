@@ -29,7 +29,6 @@ class DemoEntryRegressionTests(unittest.TestCase):
             'const target = current.intake_complete === false',
             page,
         )
-
     def test_signed_out_demo_pages_render_get_started_in_initial_html(self) -> None:
         with TestClient(app, follow_redirects=False) as client:
             for path in (

@@ -1093,6 +1093,9 @@ test("Try the demo always enters Information gathering step 0", async ({ page })
     });
     expect(freshDemo.attempt_snapshots).toBeUndefined();
     expect(freshDemo.current_draft).toBeUndefined();
+    await expect(page.locator("#login-entry")).toBeVisible();
+    await expect(page.locator("#account-entry")).toBeVisible();
+    await expect(page.locator("#account-entry")).toHaveAttribute("href", "/?auth=signup");
   }
   fixture.verify();
 });
