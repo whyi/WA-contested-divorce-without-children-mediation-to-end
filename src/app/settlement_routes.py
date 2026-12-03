@@ -40,6 +40,14 @@ from app.offer_documents import (
     MediationOfferTerms,
     render_mediation_offer_docx,
     render_property_schedule_xlsx,
+    render_overview_scenario_draft,
+)
+from app.asset_overview import (
+    AssetOverview,
+    OverviewBalance,
+    OverviewProposalRow,
+    OverviewScenarioExport,
+    OverviewSnapshot,
 )
 from app.settlement_ai import ScenarioRankingResult, rank_settlement_scenarios
 from app.settlement_planning import (
@@ -743,7 +751,69 @@ def create_demo_settlement_offer(payload: DemoExportRequest) -> Response:
 @demo_export_router.post("/demo/exports/xlsx")
 def create_demo_settlement_property_schedule(payload: DemoExportRequest) -> Response:
     terms, result = _demo_export_files(payload)
-    workbook = render_property_schedule_xlsx(terms, result)
+    start = OverviewSnapshot(
+        date=payload.start_date,
+        balances=[
+            OverviewBalance(category="Home equity", you_cents=10_000_000, other_cents=8_000_000),
+            OverviewBalance(category="Cash and savings", you_cents=4_000_000, other_cents=1_500_000),
+            OverviewBalance(category="Debt", you_cents=0, other_cents=0),
+        ],
+    )
+    proposal_rows = []
+    end_category_rows: dict[str, list[int]] = {}
+    for ledger in result.ledgers:
+        category = (
+            "Home equity" if "home" in ledger.name.lower()
+            else "Cash and savings" if "savings" in ledger.name.lower()
+            else "Debt"
+        )
+        balances = ledger.balances
+        community_for_user = balances.community_cents * payload.community_share_bps // 10000
+        combined_cents = (
+            balances.user_separate_cents
+            + balances.other_separate_cents
+            + balances.community_cents
+            + balances.unresolved_cents
+        )
+        if ledger.kind == "debt":
+            combined_cents = -combined_cents
+            community_for_user = -balances.community_cents * payload.community_share_bps // 10000
+        user_cents = (
+            balances.user_separate_cents
+            + community_for_user
+        ) if ledger.kind == "asset" else community_for_user
+        other_cents = combined_cents - user_cents
+        end_category_rows.setdefault(category, [0, 0])
+        end_category_rows[category][0] += user_cents
+        end_category_rows[category][1] += other_cents
+        proposal_rows.append(OverviewProposalRow(
+            key=f"demo:{ledger.asset_id}",
+            name=ledger.name,
+            kind="asset" if ledger.kind == "asset" else "liability",
+            category=category,
+            description="Fictional demo property schedule value.",
+            ownership=None,
+            title_status=None,
+            observed_date=payload.end_date,
+            you_cents=user_cents,
+            other_cents=other_cents,
+            amount_cents=combined_cents,
+        ))
+    end = OverviewSnapshot(date=payload.end_date, balances=[
+        OverviewBalance(category=category, you_cents=user_cents, other_cents=other_cents)
+        for category, (user_cents, other_cents) in end_category_rows.items()
+    ])
+    overview = AssetOverview(snapshots=[start, end])
+    selection = OverviewScenarioExport(
+        expected_revision=0,
+        attempt_ordinal=1,
+        start_date=payload.start_date,
+        end_date=payload.end_date,
+        community_share_bps=payload.community_share_bps,
+        proposal_date=payload.end_date,
+        proposal_rows=proposal_rows,
+    )
+    workbook = render_overview_scenario_draft(overview, selection, "xlsx")
     if len(workbook) > get_settings().max_upload_bytes:
         raise HTTPException(status_code=413, detail="Generated demo schedule exceeds the file size limit.")
     return Response(
