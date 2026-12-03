@@ -1341,7 +1341,18 @@
       .demo-attempt-progress [data-state="current"] .demo-attempt-circle { background:var(--green); border-color:var(--green); color:var(--surface-background); }
       .demo-attempt-progress [aria-current="step"] .demo-attempt-circle { outline:3px solid var(--text-primary); outline-offset:3px; }
       .demo-attempt-progress button:focus-visible { outline:3px solid var(--green); outline-offset:3px; }
-      .demo-attempt-progress-label { font-size:11px; white-space:nowrap; }
+      .demo-attempt-progress-label {
+        min-height:26px;
+        font-size:11px;
+        line-height:13px;
+        white-space:nowrap;
+      }
+      .demo-attempt-progress-label[data-intake-label="true"] {
+        display:grid;
+        grid-template-rows:13px 13px;
+        text-align:center;
+      }
+      .demo-attempt-progress-label[data-intake-label="true"] span { display:block; }
       .demo-case-navigation:has(> .demo-attempt-progress[data-case-steps]) { grid-template-columns:minmax(0, 1fr) auto; row-gap:8px; }
       .demo-case-navigation > .demo-attempt-progress[data-case-steps] { grid-area:2 / 1 / auto / -1; }
       .demo-case-navigation:has(> .demo-attempt-progress[data-case-steps]) > .demo-case-nav-links { display:flex; grid-area:1 / 2; }
@@ -2230,7 +2241,7 @@
             </div>
           <nav class="demo-attempt-progress" id="wizard-case-progress" aria-label="Case progress">
             <ol id="wizard-case-progress-list">
-              <li><button type="button" data-state="current" aria-current="step" aria-label="Information gathering" disabled><span class="demo-attempt-circle" aria-hidden="true">0</span><span class="demo-attempt-progress-label">Information gathering</span></button></li>
+              <li><button type="button" data-state="current" aria-current="step" aria-label="Information gathering" disabled><span class="demo-attempt-circle" aria-hidden="true">0</span><span class="demo-attempt-progress-label" data-intake-label="true"><span>Information</span><span>gathering</span></span></button></li>
             </ol>
           </nav>
           </nav>
@@ -6891,7 +6902,11 @@
             circle.textContent = "0";
             const label = document.createElement("span");
             label.className = "demo-attempt-progress-label";
-            label.textContent = "Information gathering";
+            label.dataset.intakeLabel = "true";
+            label.replaceChildren(
+              Object.assign(document.createElement("span"), { textContent:"Information" }),
+              Object.assign(document.createElement("span"), { textContent:"gathering" }),
+            );
             button.append(circle, label);
             button.addEventListener("click", () => {
               if (caseAssetEditing) {
@@ -10591,7 +10606,11 @@
           intakeCircle.textContent = "0";
           intakeCircle.setAttribute("aria-hidden", "true");
           intakeLabel.className = "demo-attempt-progress-label";
-          intakeLabel.textContent = "Information gathering";
+          intakeLabel.dataset.intakeLabel = "true";
+          intakeLabel.replaceChildren(
+            Object.assign(document.createElement("span"), { textContent:"Information" }),
+            Object.assign(document.createElement("span"), { textContent:"gathering" }),
+          );
           intakeButton.append(intakeCircle, intakeLabel);
           intakeButton.addEventListener("click", () => {
             window.location.assign(
@@ -10674,7 +10693,11 @@
           intakeCircle.textContent = "0";
           intakeCircle.setAttribute("aria-hidden", "true");
           intakeLabel.className = "demo-attempt-progress-label";
-          intakeLabel.textContent = "Information gathering";
+          intakeLabel.dataset.intakeLabel = "true";
+          intakeLabel.replaceChildren(
+            Object.assign(document.createElement("span"), { textContent:"Information" }),
+            Object.assign(document.createElement("span"), { textContent:"gathering" }),
+          );
           intakeButton.append(intakeCircle, intakeLabel);
           intakeItem.append(intakeButton);
           list.append(intakeItem);
