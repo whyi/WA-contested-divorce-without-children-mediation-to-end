@@ -7,6 +7,20 @@ limit; AWS Budgets notifications can be delayed and do not stop resources.
 Actual cost depends on region, traffic, data transfer, email, and account
 pricing. Review the Terraform plan and current AWS prices before applying.
 
+## Preview membership lock
+
+Set `PREVIEW_MEMBERSHIP_LOCK=true` to show and enforce the preview membership
+lock. The AWS deployment exposes the matching Terraform variable:
+
+```sh
+terraform apply -var='preview_membership_lock=true' \
+  -var='budget_notification_email=<verified-operator-address>'
+```
+
+The default is `false`, preserving normal login, recovery, signup, and purchase
+behavior outside preview. Set `preview_membership_lock=false` to restore
+membership behavior after testing the preview.
+
 ## Architecture
 
 - AWS API Gateway HTTP API provides an internet-routable, AWS-managed HTTPS

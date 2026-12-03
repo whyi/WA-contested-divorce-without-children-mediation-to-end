@@ -71,3 +71,9 @@ variable "fargate_memory" {
   type        = number
   default     = 3072
 }
+
+variable "preview_membership_lock" {
+  description = "Disable account, login, recovery, and purchase features for preview deployments."
+  type        = bool
+  default     = false
+}

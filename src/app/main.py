@@ -213,6 +213,23 @@ async def authenticate_and_authorize_case_data(
     call_next: RequestResponseEndpoint,
 ) -> Response:
     path = request.url.path
+    if settings.preview_membership_lock:
+        membership_api_blocked = (
+            path.startswith("/api/auth/")
+            and path not in {"/api/auth/logout", "/api/auth/providers"}
+        ) or (
+            path.startswith("/api/billing/")
+            and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        )
+        if membership_api_blocked:
+            return JSONResponse(
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+                content={
+                    "detail": "Preview version does not support membership.",
+                    "code": "PREVIEW_MEMBERSHIP_LOCK",
+                },
+            )
     if path == "/demo" or path.startswith("/demo/"):
         source = request.query_params.get("source", "demo1")
         if source != "demo1":
@@ -543,15 +560,30 @@ def health() -> dict[str, str]:
 
 
 @app.get("/api/v1/support/config", include_in_schema=False)
-def support_configuration(response: Response) -> dict[str, str | None]:
+def support_configuration(response: Response) -> dict[str, str | bool | None]:
     response.headers["Cache-Control"] = "no-store"
-    return {"contact_url": settings.support_contact_url}
+    return {
+        "contact_url": settings.support_contact_url,
+        "preview_membership_lock": settings.preview_membership_lock,
+    }
 
 
 def _application_page(*, signed_in: bool = False, signed_out: bool = False) -> HTMLResponse:
     html = LOGIN_PAGE.read_text(encoding="utf-8")
+    html_attributes = ""
+    if settings.preview_membership_lock:
+        html_attributes += ' data-preview-membership-lock="true"'
     if signed_in:
-        html = html.replace('<html lang="en">', '<html lang="en" data-header-session="verified">', 1)
+        html_attributes += ' data-header-session="verified"'
+    elif signed_out:
+        html_attributes += ' data-header-signed-out="true"'
+    if html_attributes:
+        html = html.replace(
+            '<html lang="en">',
+            f'<html lang="en"{html_attributes}>',
+            1,
+        )
+    if signed_in:
         html = html.replace('id="account-tools-link" href="/?view=account" hidden', 'id="account-tools-link" href="/?view=account"', 1)
         html = html.replace('id="your-case-entry" href="/?view=case" hidden', 'id="your-case-entry" href="/?view=case"', 1)
         html = html.replace('id="logout-button" type="button" hidden', 'id="logout-button" type="button"', 1)

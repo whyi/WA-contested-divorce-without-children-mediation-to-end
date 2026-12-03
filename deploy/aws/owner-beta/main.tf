@@ -34,6 +34,7 @@ locals {
     { name = "CASE_DATA_ENABLED", value = "true" },
     { name = "CASE_MATERIALS_ENABLED", value = "true" },
     { name = "DEMO_MODE_ENABLED", value = "false" },
+    { name = "PREVIEW_MEMBERSHIP_LOCK", value = tostring(var.preview_membership_lock) },
     { name = "MAX_PDF_PAGES", value = "200" },
     { name = "MAX_UPLOAD_BYTES", value = "10485760" },
     { name = "OWNER_BETA_ENABLED", value = "true" },
