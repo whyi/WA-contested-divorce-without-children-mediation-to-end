@@ -513,6 +513,10 @@
       .nav a { text-decoration: none; }
       .nav a:hover { color:var(--green); }
       .nav-cta {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
         padding: 11px 16px;
         border:1px solid var(--theme-border-cfdbd0);
         border-radius: 8px;
@@ -521,6 +525,13 @@
         cursor: pointer;
         font-weight: 650;
         transition: color .18s ease, border-color .18s ease, background-color .18s ease;
+      }
+      #account-entry .arrow {
+        display: inline-block;
+        align-self: center;
+        font-size: 17px;
+        line-height: 1;
+        vertical-align: middle;
       }
       .nav-cta:hover { border-color:var(--green); color:var(--theme-text-fff) !important; background:var(--green); }
       .theme-control select { min-width: 90px; }
