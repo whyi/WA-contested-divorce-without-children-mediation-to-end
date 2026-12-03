@@ -4608,7 +4608,9 @@ test.describe("Account inline rows and deletion dialog", () => {
       expect(actions.y).toBeGreaterThan(state.y + state.height);
       expect(actions.x + actions.width).toBeCloseTo(state.x + state.width, 0);
       await expect(page.locator("#account-profile dl > div:visible > dt")).toHaveText([
-        "First name", "Last name", "Email", "Password", "Your plan", "Your case",
+        "First name", "Last name", "Email", "Password",
+        "Attempts used", "Attempt limit", "Attempts remaining",
+        "Your plan", "Your case",
       ]);
       await expect(page.locator("#account-tools > section:not(#google-link-section)")).toHaveCount(1);
       await expect(page.locator("#google-link-section")).toBeHidden();
@@ -4650,7 +4652,9 @@ test.describe("Account inline rows and deletion dialog", () => {
     await expect(page.locator("#account-profile #account-active-case-section")).toBeVisible();
     await expect(page.locator("#closed-cases")).toBeHidden();
     await expect(page.locator("#account-profile dl > div:visible > dt")).toHaveText([
-      "First name", "Last name", "Email", "Password", "Your plan", "Your case",
+      "First name", "Last name", "Email", "Password",
+      "Attempts used", "Attempt limit", "Attempts remaining",
+      "Your plan", "Your case",
     ]);
     await expect(page.locator("#account-active-case-list")).toContainText("Active");
     await expect(page.locator("#account-active-case-list")).not.toContainText("Synthetic regression case");
