@@ -1422,7 +1422,7 @@ class OfferResponseTransitionTests(unittest.TestCase):
         self.assertIn('url.searchParams.set("attempt", String(ordinal));', html)
         self.assertIn('window.history.pushState(null, "", url)', html)
         self.assertIn('window.addEventListener("popstate", restoreDemoAttemptFromUrl);', html)
-        self.assertIn('document.getElementById("demo-attempt-view-status").focus();', html)
+        self.assertNotIn('id="demo-attempt-view-status"', html)
         self.assertIn('[aria-current="step"] .demo-attempt-circle', html)
         self.assertIn("past && !snapshot", html)
         self.assertIn("attempt_snapshots: { ...demoCaseData.attempt_snapshots", html)
