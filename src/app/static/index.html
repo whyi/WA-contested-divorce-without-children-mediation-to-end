@@ -20,6 +20,9 @@
         const canReuseSignedOutHeader = isPublicHeaderPage;
         const headerSessionStorageKey = "casework-public-header-session";
         const hasVerifiedSession = document.documentElement.dataset.headerSession === "verified";
+        if (hasVerifiedSession) {
+          document.documentElement.dataset.headerSignedIn = "true";
+        }
         let hasCachedSignedOutSession = false;
         if (hasVerifiedSession) {
           try {
@@ -951,11 +954,11 @@
       body[data-demo-page] .topbar .nav #demo1-entry,
       body[data-demo-page] .topbar .nav #login-entry,
       body[data-demo-page] .topbar .nav #account-entry { display: inline-flex; }
-      html[data-demo-header="true"]:not([data-header-signed-in="true"]) .topbar .nav #pricing-entry,
-      html[data-demo-header="true"]:not([data-header-signed-in="true"]) .topbar .nav #demo1-entry,
-      html[data-demo-header="true"]:not([data-header-signed-in="true"]) .topbar .nav #login-entry,
-      html[data-demo-header="true"]:not([data-header-signed-in="true"]) .topbar .nav #account-entry { display: inline-flex !important; }
-      html[data-demo-header="true"]:not([data-header-signed-in="true"]) #account-entry[hidden] { visibility: visible; pointer-events: auto; }
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]):not([data-header-session-failed="true"]) .topbar .nav #pricing-entry,
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]):not([data-header-session-failed="true"]) .topbar .nav #demo1-entry,
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]):not([data-header-session-failed="true"]) .topbar .nav #login-entry,
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]):not([data-header-session-failed="true"]) .topbar .nav #account-entry { display: inline-flex !important; }
+      html[data-demo-header="true"]:not([data-header-signed-in="true"]):not([data-header-session-failed="true"]) #account-entry[hidden] { visibility: visible; pointer-events: auto; }
       html[data-demo-header="true"][data-header-signed-in="true"] #login-entry,
       html[data-demo-header="true"][data-header-signed-in="true"] #account-entry { display: none !important; visibility: hidden; pointer-events: none; }
       body[data-demo-page="documents"] main > section:not(#documents-demo),
@@ -1915,8 +1918,8 @@
       }
       #account .account-form-wrap { max-width: none; }
       #account [hidden], #login-entry[hidden] { display: none !important; }
-      body[data-demo-page]:not(.authenticated-view):not(.signed-in-home) #login-entry[hidden],
-      body[data-demo-page][data-demo-signed-out="true"] #login-entry[hidden] { display: inline-flex !important; visibility: visible; }
+      html:not([data-header-signed-in="true"]) body[data-demo-page]:not(.authenticated-view):not(.signed-in-home) #login-entry[hidden],
+      html:not([data-header-signed-in="true"]) body[data-demo-page][data-demo-signed-out="true"] #login-entry[hidden] { display: inline-flex !important; visibility: visible; }
       #account h2 { margin: 0 0 32px; text-align: center; font-size: clamp(26px, 4vw, 36px); }
       #account .account-form input { min-height: 52px; font-size: 16px; }
       #account .social-button { min-height: 52px; font-size: 16px; }
@@ -2147,6 +2150,13 @@
           }
           if (window.location.pathname.startsWith("/demo")) {
             document.getElementById("login-entry").hidden = false;
+          }
+          if (document.documentElement.dataset.headerSignedIn === "true") {
+            for (const id of ["account-tools-link", "your-case-entry", "logout-button"]) {
+              document.getElementById(id).hidden = false;
+            }
+            document.getElementById("login-entry").hidden = true;
+            document.getElementById("account-entry").hidden = true;
           }
           if (window.location.pathname.startsWith("/demo")
             || document.documentElement.dataset.headerSession !== "verified") return;
@@ -15152,6 +15162,7 @@
               headers: { Accept: "application/json" },
             });
             if (response.status === 401) {
+              delete document.documentElement.dataset.headerSessionFailed;
               rememberVerifiedPublicSignOut();
               showSignedOutNavigation();
               document.body.dataset.demoSignedOut = "true";
@@ -15160,12 +15171,14 @@
               return;
             }
             if (!response.ok) throw new Error("Could not verify the session for signup navigation.");
+            delete document.documentElement.dataset.headerSessionFailed;
             showSignedInNavigation();
             document.documentElement.dataset.headerSignedIn = "true";
             delete document.body.dataset.demoSignedOut;
             loginEntry.hidden = true;
             accountEntry.hidden = true;
           } catch (error) {
+            document.documentElement.dataset.headerSessionFailed = "true";
             delete document.body.dataset.demoSignedOut;
             loginEntry.hidden = false;
             accountEntry.hidden = true;

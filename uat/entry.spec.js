@@ -954,6 +954,59 @@ test("cross-page Try the demo navigation renders the complete header on first pa
   fixture.verify();
 });
 
+test("signed-in Try the demo navigation never flashes sign-out controls", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    authenticated: true,
+    hasCase: true,
+    mode: "wizard",
+  });
+  await page.addInitScript(() => {
+    window.__signedInDemoHeaderSnapshots = [];
+    const capture = () => {
+      if (!document.querySelector("#demo1-entry")) return;
+      const visible = id => {
+        const element = document.getElementById(id);
+        if (!element) return false;
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return !element.hidden && style.display !== "none"
+          && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+      };
+      window.__signedInDemoHeaderSnapshots.push({
+        signedIn: document.documentElement.dataset.headerSignedIn === "true",
+        loginVisible: visible("login-entry"),
+        accountVisible: visible("account-entry"),
+        accountToolsVisible: visible("account-tools-link"),
+        yourCaseVisible: visible("your-case-entry"),
+        logoutVisible: visible("logout-button"),
+      });
+    };
+    document.addEventListener("readystatechange", () => {
+      capture();
+      requestAnimationFrame(capture);
+      setTimeout(capture, 50);
+    });
+  });
+
+  for (const [width, sourcePath] of [
+    [1280, "/?view=home"],
+    [390, "/?view=account"],
+  ]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${origin}${sourcePath}`);
+    await expect(page.locator("#logout-button")).toBeVisible();
+    await page.locator("#demo1-entry").click();
+    await page.waitForURL(url => new URL(url).pathname.startsWith("/demo/"));
+    await expect(page.locator("#wizard-demo")).toBeVisible();
+    await expect(page.locator("#login-entry")).toBeHidden();
+    await expect(page.locator("#account-entry")).toBeHidden();
+  }
+
+  const snapshots = await page.evaluate(() => window.__signedInDemoHeaderSnapshots);
+  expect(snapshots.filter(snapshot => snapshot.loginVisible || snapshot.accountVisible)).toEqual([]);
+  fixture.verify();
+});
+
 test("repeated Try the demo click does not reload the current demo page", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.goto(origin);
