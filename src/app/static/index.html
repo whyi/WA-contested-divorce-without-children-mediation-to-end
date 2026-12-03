@@ -3616,6 +3616,8 @@
         const settlementEndDateInherited = document.getElementById("settlement-end-date-inherited");
         let settlementDemoResponseOutcome = "";
         let settlementDemoCounterofferRows = [];
+        let settlementDemoCounterofferEditing = null;
+        let settlementDemoCounterofferDraft = null;
         let settlementDemoAttemptOrdinal = 1;
         let settlementDemoAttemptFrozen = false;
         let settlementDemoInheritedState = null;
@@ -10571,6 +10573,8 @@
           settlementStartDate.value = snapshot.startDate;
           settlementEndDate.value = snapshot.endDate;
           settlementDemoCounterofferRows = settlementDemoClone(snapshot.counterofferRows || []);
+          settlementDemoCounterofferEditing = null;
+          settlementDemoCounterofferDraft = null;
           selectedAssetYearIndex = 0;
           buildAssetTimelineStops(snapshot.timelineDate);
           refreshAssetMilestones();
@@ -14484,6 +14488,8 @@
           settlementDemoMarkSent.disabled = false;
           document.getElementById("settlement-demo-counteroffer-panel").hidden = true;
           settlementDemoCounterofferRows = [];
+          settlementDemoCounterofferEditing = null;
+          settlementDemoCounterofferDraft = null;
           document.getElementById("settlement-demo-counteroffer-rows").replaceChildren();
           settlementDemoAddCounteroffer.hidden = true;
           settlementDemoCounterofferLimit.hidden = true;
@@ -14937,7 +14943,9 @@
               const values = snapshot.values[key] || [0, 0];
               const combined = Number(values[0] || 0) + Number(values[1] || 0);
               const you = Math.round(combined * share);
-              return { key, you:you, other:combined - you, combined };
+              return { key, you_cents:you * 100, other_cents:(combined - you) * 100,
+                amount_cents:combined * 100, you, other:(combined - you), combined,
+                ownership:null, title_status:null, saved:false };
             });
           }
           container.replaceChildren();
@@ -14945,14 +14953,115 @@
             const [label, key] = category;
             const saved = settlementDemoCounterofferRows.find(item => item.key === key);
             if (!saved) continue;
+            const normalizeSaved = (row) => ({
+              ...row,
+              saved:row.saved !== false,
+              you_cents:row.you_cents ?? Math.round((row.you ?? 0) * 100),
+              other_cents:row.other_cents ?? Math.round((row.other ?? 0) * 100),
+              amount_cents:row.amount_cents ?? Math.round((row.combined ?? 0) * 100),
+            });
+            const originalValues = snapshot.values[key] || [0, 0];
+            const originalCombined = Number(originalValues[0] || 0) + Number(originalValues[1] || 0);
+            const original = {
+              key,
+              name:label,
+              kind:key === "debt" ? "liability" : "asset",
+              category:label,
+              description:"",
+              observed_date:snapshot.date || date,
+              acquisition_method:null,
+              ownership:null,
+              title_status:null,
+              you_cents:Math.round(Number(originalValues[0] || 0) * 100),
+              other_cents:Math.round(Number(originalValues[1] || 0) * 100),
+              amount_cents:Math.round(originalCombined * 100),
+            };
+            const savedNormalized = normalizeSaved(saved);
+            const editing = settlementDemoCounterofferEditing === key;
             const row = document.createElement("section");
             row.className = "case-counteroffer-row";
+            row.dataset.counterofferRow = "";
+            row.dataset.assetName = label;
+            row.dataset.assetKind = original.kind;
+            row.dataset.editing = String(editing);
+            row.setAttribute("role", "region");
+            row.setAttribute("aria-label", `${label} counter offer`);
+            const header = document.createElement("div");
+            header.className = "case-counteroffer-heading";
             const heading = document.createElement("h5");
             heading.textContent = label;
-            row.append(heading);
+            header.append(heading);
+            if (!savedNormalized.saved) {
+              const status = document.createElement("span");
+              status.className = "case-counteroffer-status";
+              status.textContent = "No counter offer saved";
+              header.append(status);
+            }
+            row.append(header);
+            const facts = document.createElement("dl");
+            facts.className = "case-counteroffer-facts";
+            for (const [termText, detailText] of [
+              ["Type", original.kind === "liability" ? "Debt" : "Asset"],
+              ["Category", label], ["Date", snapshot.date || date],
+            ]) {
+              const entry = document.createElement("div");
+              const term = document.createElement("dt");
+              term.textContent = termText;
+              const detail = document.createElement("dd");
+              detail.textContent = detailText || "Not specified";
+              entry.append(term, detail);
+              facts.append(entry);
+            }
+            row.append(facts);
+            const comparison = document.createElement("div");
+            comparison.className = "document-asset-editor";
+            const createTitlePair = (field, title, options) => {
+              const pair = document.createElement("div");
+              pair.className = "case-counteroffer-pair";
+              const pairHeading = document.createElement("h6");
+              pairHeading.textContent = title;
+              pair.append(pairHeading);
+              for (const [side, offer] of [["Our offer", original], ["Counter offer", savedNormalized]]) {
+                const entry = document.createElement(editing && side === "Counter offer" ? "label" : "div");
+                const caption = document.createElement("span");
+                caption.className = "case-counteroffer-side";
+                caption.textContent = side;
+                entry.append(caption);
+                const value = editing && side === "Counter offer"
+                  ? settlementDemoCounterofferDraft[field]
+                  : offer?.[field] || "";
+                if (editing && side === "Counter offer") {
+                  const select = document.createElement("select");
+                  select.setAttribute("aria-label", `${label} — Counter offer — ${title}`);
+                  for (const [optionValue, text] of options) select.append(new Option(text, optionValue));
+                  select.value = value || "";
+                  select.disabled = !editable;
+                  select.addEventListener("change", () => {
+                    settlementDemoCounterofferDraft[field] = select.value;
+                  });
+                  entry.append(select);
+                } else {
+                  const text = document.createElement("span");
+                  text.className = "case-counteroffer-value";
+                  text.textContent = side === "Our offer"
+                    ? (options.find(([optionValue]) => optionValue === value)?.[1] || "Not specified")
+                    : (offer ? (options.find(([optionValue]) => optionValue === value)?.[1] || "—") : "—");
+                  entry.append(text);
+                }
+                pair.append(entry);
+              }
+              return pair;
+            };
+            comparison.append(createTitlePair("ownership", "Names on title or account", [
+              ["", "Not specified"], ["Petitioner", "Petitioner"], ["Respondent", "Respondent"],
+              ["Joint", "Joint"], ["Someone else", "Someone else"],
+            ]));
+            comparison.append(createTitlePair("title_status", "Title status", [
+              ["", "Not specified"], ["individual", "Individually titled"], ["joint", "Jointly titled"], ["unclear", "Not sure"],
+            ]));
             const table = document.createElement("table");
             table.className = "case-counteroffer-amounts";
-            table.setAttribute("aria-label", `${label} counteroffer amounts`);
+            table.setAttribute("aria-label", `${label} offer amounts`);
             const head = table.createTHead().insertRow();
             for (const text of ["", "You", "Other party", "Combined"]) {
               const cell = document.createElement(text ? "th" : "td");
@@ -14961,28 +15070,132 @@
               head.append(cell);
             }
             const body = table.createTBody();
-            const amountRow = body.insertRow();
-            const labelCell = document.createElement("th");
-            labelCell.scope = "row";
-            labelCell.textContent = "Counteroffer";
-            amountRow.append(labelCell);
-            for (const [field, partyLabel] of [["you", "You"], ["other", "Other party"], ["combined", "Combined"]]) {
-              const cell = amountRow.insertCell();
-              const input = document.createElement("input");
-              input.type = "number";
-              input.step = "0.01";
-              input.dataset.counterofferField = field;
-              input.value = String(saved[field] ?? 0);
-              input.setAttribute("aria-label", `${label} — Counteroffer — ${partyLabel}`);
-              input.disabled = !editable;
-              input.addEventListener("input", () => {
-                const current = settlementDemoCounterofferRows.find(item => item.key === key);
-                if (current) current[field] = Number(input.value);
-                saveDemoResponseDraft();
-              });
-              cell.append(input);
+            for (const [side, offer] of [["Our offer", original], ["Counter offer", savedNormalized]]) {
+              const amountRow = body.insertRow();
+              const labelCell = document.createElement("th");
+              labelCell.scope = "row";
+              labelCell.textContent = side;
+              amountRow.append(labelCell);
+              for (const [field, partyLabel] of [
+                ["you_cents", "You"], ["other_cents", "Other party"], ["amount_cents", "Combined"],
+              ]) {
+                const cell = amountRow.insertCell();
+                if (editing && side === "Counter offer") {
+                  const input = document.createElement("input");
+                  input.type = "number";
+                  input.step = "0.01";
+                  input.dataset.assetField = field;
+                  input.dataset.unavailable = String(settlementDemoCounterofferDraft[field].unavailable);
+                  input.value = settlementDemoCounterofferDraft[field].value;
+                  input.setAttribute("aria-label", `${label} — Counter offer — ${partyLabel}`);
+                  input.disabled = !editable;
+                  cell.append(input);
+                } else {
+                  cell.className = "case-counteroffer-value";
+                  cell.textContent = !offer ? "—"
+                    : offer[field] == null ? "Not specified" : formatCaseBalance(offer[field]);
+                }
+              }
             }
-            row.append(table);
+            comparison.append(table);
+            const actions = document.createElement("div");
+            actions.className = "case-counteroffer-actions";
+            row.append(comparison, actions);
+            if (!editing) {
+              const edit = document.createElement("button");
+              edit.type = "button";
+              edit.className = "asset-table-action";
+              edit.textContent = "Enter the counter offer details";
+              edit.disabled = !editable || Boolean(settlementDemoCounterofferEditing);
+              edit.addEventListener("click", () => {
+                settlementDemoCounterofferEditing = key;
+                settlementDemoCounterofferDraft = {
+                  ownership:savedNormalized.ownership || "",
+                  title_status:savedNormalized.title_status || "",
+                  ...Object.fromEntries(["you_cents", "other_cents", "amount_cents"].map(field =>
+                    [field, { value:String((savedNormalized[field] ?? 0) / 100),
+                      unavailable:savedNormalized[field] == null }])),
+                };
+                document.getElementById("settlement-demo-counteroffer-edit-status").textContent = "";
+                renderSettlementDemoCounteroffer(editable);
+              });
+              actions.append(edit);
+            } else {
+              appendCaseAllocationSlider(comparison, row);
+              const slider = comparison.querySelector("[data-allocation-slider]");
+              slider.setAttribute("aria-label", `${label} — Counter offer allocation percentage`);
+              slider.parentElement.firstChild.textContent = "Counter offer allocation";
+              setCaseAllocationBounds(row);
+              syncCaseAllocationSlider(row);
+              row.addEventListener("input", event => {
+                updateCaseAllocationInputs(event);
+                for (const field of ["you_cents", "other_cents", "amount_cents"]) {
+                  const input = row.querySelector(`[data-asset-field="${field}"]`);
+                  settlementDemoCounterofferDraft[field] = {
+                    value:input.value,
+                    unavailable:input.dataset.unavailable === "true",
+                  };
+                }
+              });
+              const save = document.createElement("button");
+              save.type = "button";
+              save.className = "asset-table-action primary";
+              save.textContent = "Save changes";
+              save.disabled = !editable;
+              save.addEventListener("click", () => {
+                const status = document.getElementById("settlement-demo-counteroffer-edit-status");
+                const inputs = [...row.querySelectorAll('input[type="number"]')];
+                const invalid = inputs.find(input =>
+                  input.dataset.unavailable === "true"
+                  || !/^-?\d+(\.\d{1,2})?$/.test(input.value)
+                  || !input.checkValidity());
+                if (invalid) {
+                  status.textContent = "Enter valid amounts for You, Other party and Combined.";
+                  status.dataset.kind = "error";
+                  invalid.focus();
+                  return;
+                }
+                const updated = { key,
+                  ownership:settlementDemoCounterofferDraft.ownership || null,
+                  title_status:settlementDemoCounterofferDraft.title_status || null,
+                };
+                for (const input of inputs) {
+                  updated[input.dataset.assetField] = parseCaseAmount(input.value);
+                }
+                settlementDemoCounterofferRows = settlementDemoCounterofferRows
+                  .filter(item => item.key !== key);
+                settlementDemoCounterofferRows.push({
+                  ...savedNormalized,
+                  ...updated,
+                  saved:true,
+                  you:updated.you_cents == null ? null : updated.you_cents / 100,
+                  other:updated.other_cents == null ? null : updated.other_cents / 100,
+                  combined:updated.amount_cents == null ? null : updated.amount_cents / 100,
+                });
+                settlementDemoCounterofferEditing = null;
+                settlementDemoCounterofferDraft = null;
+                if (!saveDemoResponseDraft()) {
+                  status.textContent = "The counteroffer could not be saved.";
+                  status.dataset.kind = "error";
+                  return;
+                }
+                status.textContent = "Counter offer changes saved.";
+                status.dataset.kind = "success";
+                renderSettlementDemoCounteroffer(editable);
+              });
+              const cancel = document.createElement("button");
+              cancel.type = "button";
+              cancel.className = "asset-table-action";
+              cancel.textContent = "Cancel";
+              cancel.disabled = !editable;
+              cancel.addEventListener("click", () => {
+                settlementDemoCounterofferEditing = null;
+                settlementDemoCounterofferDraft = null;
+                document.getElementById("settlement-demo-counteroffer-edit-status").textContent = "";
+                renderSettlementDemoCounteroffer(editable);
+              });
+              actions.append(save, cancel);
+            }
             container.append(row);
           }
         }
@@ -15023,7 +15236,20 @@
           });
         });
         settlementDemoResponseFiles.querySelectorAll('input[name="settlement-demo-response-outcome"]').forEach((input) => {
-          input.addEventListener("change", () => {
+          input.addEventListener("change", async () => {
+            if (settlementDemoCounterofferEditing
+              && !await showAppConfirm(
+                "Discard the unsaved counteroffer edits and change the response?",
+                { title:"Unsaved counteroffer", confirmLabel:"Discard edits", cancelLabel:"Keep editing" },
+              )) {
+              renderSettlementDemoCounteroffer(true);
+              for (const radio of settlementDemoResponseFiles.querySelectorAll('input[name="settlement-demo-response-outcome"]')) {
+                radio.checked = radio.value === settlementDemoResponseOutcome;
+              }
+              return;
+            }
+            settlementDemoCounterofferEditing = null;
+            settlementDemoCounterofferDraft = null;
             settlementDemoResponseOutcome = input.value;
             document.getElementById("settlement-demo-counteroffer-panel").hidden =
               settlementDemoResponseOutcome !== "counteroffer";
@@ -15062,7 +15288,16 @@
             saveDemoResponseDraft();
           });
         });
-        settlementDemoAddCounteroffer.addEventListener("click", continueSettlementDemoAttempt);
+        settlementDemoAddCounteroffer.addEventListener("click", async () => {
+          if (settlementDemoCounterofferEditing
+            && !await showAppConfirm(
+              "Discard the unsaved counteroffer edits and prepare the next attempt?",
+              { title:"Unsaved counteroffer", confirmLabel:"Discard edits", cancelLabel:"Keep editing" },
+            )) return;
+          settlementDemoCounterofferEditing = null;
+          settlementDemoCounterofferDraft = null;
+          continueSettlementDemoAttempt();
+        });
         settlementDemoResponseNext.addEventListener("click", () => {
           if (!settlementDemoResponseOutcome
             || ["counteroffer", "rejected"].includes(settlementDemoResponseOutcome)) return;

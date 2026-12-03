@@ -42,6 +42,40 @@ function documentAssetRows() {
   }));
 }
 
+test("demo counteroffer received matches itemized production editing", async ({ page }) => {
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height:900 });
+    const fixture = await installFixtures(page);
+    const pageErrors = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
+    await page.goto(`${origin}/demo/start?source=demo1`);
+    await page.locator("#wizard-finish").click();
+    await page.locator("#settlement-demo-mark-sent").click();
+    await page.locator('#settlement-demo-response-files input[value="counteroffer"]').check();
+    const panel = page.locator("#settlement-demo-counteroffer-panel");
+    await expect(panel).toBeVisible();
+    if (pageErrors.length) throw new Error(pageErrors.join("\n"));
+    const home = panel.getByRole("region", { name:"Home equity counter offer" });
+    await expect(home).toBeVisible();
+    await expect(home.getByRole("table", { name:"Home equity offer amounts" })).toBeVisible();
+    await expect(home.getByText("No counter offer saved")).toBeVisible();
+    await home.getByRole("button", { name:"Enter the counter offer details" }).click();
+    await home.getByLabel("Home equity — Counter offer — Names on title or account")
+      .selectOption("Respondent");
+    await home.getByLabel("Home equity — Counter offer — Title status")
+      .selectOption("individual");
+    await home.getByLabel("Home equity — Counter offer — Combined", { exact:true }).fill("400000");
+    await home.getByRole("button", { name:"Save changes" }).click();
+    await expect(panel.locator("#settlement-demo-counteroffer-edit-status"))
+      .toHaveText("Counter offer changes saved.");
+    await expect(home.getByText("Respondent", { exact:true })).toBeVisible();
+    await expect(home.getByText("Individually titled", { exact:true })).toBeVisible();
+    await page.reload();
+    await expect(page.locator("#settlement-demo-counteroffer-panel")).toBeVisible();
+    fixture.verify();
+  }
+});
+
 test("guided demo starts with information gathering", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.goto(`${origin}/demo/start?source=demo1`);
@@ -56,6 +90,7 @@ test("guided demo starts with information gathering", async ({ page }) => {
     await expect(page.locator('#settlement-scenario-results input[type="range"]')).toHaveValue(String(share * 100));
     await page.locator("#settlement-demo-mark-sent").click();
     const outcome = index < 3 ? "counteroffer" : "accepted";
+    await page.locator(`#settlement-demo-response-files input[value="${outcome}"]`).check();
     await expect(page.locator(`#settlement-demo-response-files input[value="${outcome}"]`)).toBeChecked();
     if (index < 3) await page.locator("#settlement-demo-add-counteroffer").click();
     else await page.locator("#settlement-demo-response-next").click();
