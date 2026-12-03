@@ -5255,6 +5255,10 @@ for (const width of [1280, 768, 390]) {
     await expect(page.locator("#wizard-case-navigation")).toBeVisible();
     const wizard = await page.locator("#wizard-demo .wizard-shell").boundingBox();
     const wizardTopbar = await page.locator(".topbar").boundingBox();
+    const wizardPadding = await page.locator("#wizard-demo .wizard-shell").evaluate(() => {
+      const style = getComputedStyle(document.querySelector("#wizard-demo .wizard-shell"));
+      return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
+    });
     await page.goto(`${origin}/case/assets?case_id=${caseId}`);
     await expect(page.locator("#case-assets-view")).toBeVisible();
     const attempt = await page.locator("#account-dashboard > .dashboard-panel").boundingBox();
@@ -5263,6 +5267,13 @@ for (const width of [1280, 768, 390]) {
     expect(Math.abs(wizard.x - attempt.x)).toBeLessThanOrEqual(1);
     expect(Math.abs((wizard.y - wizardTopbar.y - wizardTopbar.height)
       - (attempt.y - attemptTopbar.y - attemptTopbar.height))).toBeLessThanOrEqual(1);
+    const attemptPadding = await page.locator("#account-dashboard > .dashboard-panel").evaluate(() => {
+      const style = getComputedStyle(document.querySelector("#account-dashboard > .dashboard-panel"));
+      return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
+    });
+    expect(attemptPadding).toEqual(wizardPadding);
+    await expect(page.locator("#demo-attempt-progress .demo-attempt-circle").first()).toHaveCSS("width", "38px");
+    await expect(page.locator("#demo-attempt-progress .demo-attempt-circle").first()).toHaveCSS("height", "38px");
     fixture.verify();
   });
 }
@@ -6365,7 +6376,7 @@ test("demo slider updates the preview and sends its selected percentage to expor
   });
   await page.goto(`${origin}/demo/start?source=demo1`);
   await page.locator("#wizard-finish").click();
-  await expect(page.locator("#settlement-demo-counteroffer-notes")).toHaveCSS("resize", "vertical");
+  await expect(page.locator("#settlement-demo-counteroffer-rows")).toBeAttached();
   const slider = page.getByRole("slider", { name:"Percentage of net change allocated to you" });
   await expect(slider).toHaveValue("6500");
   await slider.fill("3725");

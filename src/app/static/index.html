@@ -1024,7 +1024,7 @@
       .dashboard-panel {
         max-width: 1000px;
         margin: 0 auto;
-        padding: clamp(26px, 5vw, 56px);
+        padding: clamp(20px, 4vw, 36px);
         border:1px solid var(--theme-border-e1e8e1);
         border-radius: 16px;
         background:var(--paper);
@@ -1486,10 +1486,11 @@
       .asset-milestone-button.danger { color:var(--theme-text-8a3026); }
       .asset-milestone-error { grid-column: 1 / -1; min-height: 18px; margin: 0 !important; color:var(--theme-text-8a3026) !important; font-size: 12px !important; }
       .asset-milestone-list { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
-      .asset-milestone-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px; border:1px solid var(--theme-border-e3e9e3); border-radius: 7px; }
+      .asset-milestone-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px; border:1px solid var(--theme-border-e3e9e3); border-radius: 7px; text-align: left; }
       .asset-milestone-item-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, .7fr); gap: 8px; }
-      .asset-milestone-item-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-      .case-milestone-summary { min-width:0; overflow-wrap:anywhere; }
+      .asset-milestone-item-fields > .asset-milestone-guidance { grid-column: 1 / -1; text-align: left; }
+      .asset-milestone-item-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-left: auto; text-align: right; }
+      .case-milestone-summary { min-width:0; overflow-wrap:anywhere; text-align: left; }
       .case-milestone-row-actions { flex-wrap:nowrap; justify-content:flex-end; }
       .case-milestone-row-actions .asset-milestone-button.danger { border-color:#a12622; background:#a12622; color:#fff; }
       .case-milestone-row-actions .asset-milestone-button.danger:hover:not(:disabled) { border-color:#861d1a; background:#861d1a; }
@@ -1593,7 +1594,7 @@
         .hero { padding: 52px 0 58px; }
         .account-section { padding-bottom: 62px; }
         .account-panel { gap: 22px; padding: 25px 20px; }
-        .dashboard-panel { padding: 25px 20px; }
+        .dashboard-panel { padding: clamp(20px, 4vw, 36px); }
         .demo-workspace-header { flex-direction: column; gap: 12px; }
         .account-profile { padding: 18px 12px; }
         .account-profile dl > div { grid-template-columns: max-content minmax(0, 1fr); gap: 8px; }
@@ -3030,9 +3031,9 @@
                   <p class="settlement-date-caveat">The End Date is an illustrative valuation/division date and is not necessarily a legal separation or characterization date.</p>
                   <section class="existing-offer-panel" id="settlement-demo-counteroffer-panel" aria-labelledby="settlement-demo-counteroffer-title" hidden>
                     <h4 id="settlement-demo-counteroffer-title">Offer from the other party</h4>
-                    <label for="settlement-demo-counteroffer-notes">Notes about the counteroffer</label>
-                    <textarea class="counteroffer-notes" id="settlement-demo-counteroffer-notes" rows="5" maxlength="20000" aria-describedby="settlement-demo-counteroffer-help" placeholder="Enter fictional counteroffer notes"></textarea>
-                    <p class="offer-intake-help" id="settlement-demo-counteroffer-help">Fictional preview only. Do not use real case information.</p>
+                    <p class="offer-intake-help" id="settlement-demo-counteroffer-help">Enter the fictional values relayed through the mediator. These amounts do not alter the original proposal.</p>
+                    <div id="settlement-demo-counteroffer-rows"></div>
+                    <p id="settlement-demo-counteroffer-edit-status" role="status" aria-live="polite"></p>
                     <button class="materials-import" id="settlement-demo-add-counteroffer" type="button" hidden>Next</button>
                   </section>
                 </section>
@@ -3547,6 +3548,7 @@
         const settlementStartDateInherited = document.getElementById("settlement-start-date-inherited");
         const settlementEndDateInherited = document.getElementById("settlement-end-date-inherited");
         let settlementDemoResponseOutcome = "";
+        let settlementDemoCounterofferRows = [];
         let settlementDemoAttemptOrdinal = 1;
         let settlementDemoAttemptFrozen = false;
         let settlementDemoInheritedState = null;
@@ -4604,7 +4606,7 @@
             name.textContent = file.name;
             const remove = document.createElement("button");
             remove.type = "button";
-            remove.textContent = "Remove";
+            remove.textContent = "DELETE DATE";
             remove.className = "demo-file-remove";
             remove.disabled = caseImportBusy;
             remove.addEventListener("click", () => {
@@ -10296,7 +10298,7 @@
             standardMilestones: settlementDemoClone(standardMilestones),
             customMilestones: settlementDemoClone(customMilestones),
             outcome: settlementDemoResponseOutcome,
-            counterofferNotes: document.getElementById("settlement-demo-counteroffer-notes").value,
+            counterofferRows: settlementDemoClone(settlementDemoCounterofferRows),
             sent: settlementDemoMarkSent.disabled,
           };
         }
@@ -10321,7 +10323,7 @@
           selectedAssetMilestoneId = snapshot.selectedMilestoneId;
           settlementStartDate.value = snapshot.startDate;
           settlementEndDate.value = snapshot.endDate;
-          document.getElementById("settlement-demo-counteroffer-notes").value = snapshot.counterofferNotes || "";
+          settlementDemoCounterofferRows = settlementDemoClone(snapshot.counterofferRows || []);
           selectedAssetYearIndex = 0;
           buildAssetTimelineStops(snapshot.timelineDate);
           refreshAssetMilestones();
@@ -10473,7 +10475,7 @@
             input.disabled = past;
           });
           document.getElementById("settlement-demo-counteroffer-panel").hidden = settlementDemoResponseOutcome !== "counteroffer";
-          document.getElementById("settlement-demo-counteroffer-notes").disabled = past;
+          renderSettlementDemoCounteroffer(!past);
           settlementDemoAddCounteroffer.hidden = past || settlementDemoResponseOutcome !== "counteroffer"
             || settlementDemoAttemptOrdinal >= demoAttemptLimit;
           settlementDemoResponseNext.hidden = past || settlementDemoResponseOutcome !== "accepted";
@@ -13106,51 +13108,61 @@
             const item = document.createElement("li");
             item.className = "asset-milestone-item";
             item.dataset.milestoneId = milestone.id;
-            const fields = document.createElement("div");
-            fields.className = "asset-milestone-item-fields";
-            const name = document.createElement("span");
-            name.className = "asset-milestone-field";
-            name.textContent = milestone.label;
-            const field = document.createElement("label");
-            field.className = "asset-milestone-field";
-            field.textContent = "Date";
-            if (!milestoneActiveDate(milestone)) {
-              const unavailable = document.createElement("span");
-              unavailable.className = "asset-milestone-guidance";
-              unavailable.textContent = "N/A — date not identified";
-              field.append(unavailable);
-            }
-            const dateInput = document.createElement("input");
-            dateInput.type = "date";
-            dateInput.value = milestoneActiveDate(milestone);
-            dateInput.disabled = settlementDemoAttemptFrozen;
-            dateInput.dataset.field = "date";
-            dateInput.setAttribute("aria-label", `${milestone.label} date`);
-            field.append(dateInput);
-            fields.append(name, field);
+            const activeDate = milestoneActiveDate(milestone);
+            const summary = document.createElement("span");
+            summary.className = "case-milestone-summary";
+            summary.textContent = `${milestone.label} · ${activeDate || "N/A"}`;
             const actions = document.createElement("div");
-            actions.className = "asset-milestone-item-actions";
-            const provenance = document.createElement("span");
-            provenance.className = "asset-milestone-guidance";
-            provenance.textContent = milestoneProvenance(milestone);
-            const save = document.createElement("button");
-            save.className = "asset-milestone-button primary";
-            save.type = "button";
-            save.disabled = settlementDemoAttemptFrozen;
-            save.dataset.action = "save-standard";
-            save.textContent = milestone.overrideDate ? "Save override" : "Set date";
-            const reset = document.createElement("button");
-            reset.className = "asset-milestone-button";
-            reset.type = "button";
-            reset.disabled = settlementDemoAttemptFrozen || !milestone.overrideDate;
-            reset.dataset.action = "reset-standard";
-            reset.textContent = "Reset";
-            actions.append(provenance, save, reset);
-            const error = document.createElement("p");
-            error.className = "asset-milestone-error";
-            error.setAttribute("role", "alert");
-            error.dataset.error = "";
-            item.append(fields, actions, error);
+            actions.className = "asset-milestone-item-actions case-milestone-row-actions";
+            const edit = document.createElement("button");
+            edit.type = "button";
+            edit.className = "asset-milestone-button";
+            edit.textContent = "Edit";
+            edit.disabled = settlementDemoAttemptFrozen;
+            edit.addEventListener("click", () => {
+              const originalContents = [...item.childNodes];
+              const form = document.createElement("form");
+              form.className = "asset-milestone-form";
+              const label = document.createElement("span");
+              label.className = "asset-milestone-field";
+              label.textContent = milestone.label;
+              const date = document.createElement("input");
+              date.type = "date";
+              date.value = activeDate;
+              date.required = true;
+              date.setAttribute("aria-label", "Milestone date");
+              const save = document.createElement("button");
+              save.type = "submit";
+              save.className = "asset-milestone-button primary";
+              save.textContent = "Save date";
+              const cancel = document.createElement("button");
+              cancel.type = "button";
+              cancel.className = "asset-milestone-button";
+              cancel.textContent = "Cancel";
+              cancel.addEventListener("click", () => {
+                item.replaceChildren(...originalContents);
+                edit.focus();
+              });
+              const error = document.createElement("p");
+              error.className = "asset-milestone-error";
+              error.setAttribute("role", "alert");
+              form.append(label, date, save, cancel, error);
+              item.replaceChildren(form);
+              date.focus();
+              form.addEventListener("submit", event => {
+                event.preventDefault();
+                if (!isValidMilestoneDate(date.value)) {
+                  error.textContent = "Enter a valid date.";
+                  date.focus();
+                  return;
+                }
+                milestone.overrideDate = date.value;
+                refreshAssetMilestones();
+                assetMilestoneStatus.textContent = `${milestone.label}, ${formatMilestoneDate(date.value)}, updated in this preview only. Nothing was sent or saved.`;
+              });
+            });
+            actions.append(edit);
+            item.append(summary, actions);
             standardMilestoneList.append(item);
           }
         }
@@ -13161,72 +13173,83 @@
             const item = document.createElement("li");
             item.className = "asset-milestone-item";
             item.dataset.milestoneId = milestone.id;
-            if (milestone.pendingDelete) {
-              const confirmation = document.createElement("span");
-              confirmation.textContent = `Delete “${milestone.label}” from this preview?`;
-              const confirmationActions = document.createElement("div");
-              confirmationActions.className = "asset-milestone-item-actions";
-              const confirm = document.createElement("button");
-              confirm.className = "asset-milestone-button danger";
-              confirm.type = "button";
-              confirm.disabled = settlementDemoAttemptFrozen;
-              confirm.dataset.action = "confirm-delete";
-              confirm.textContent = "Confirm delete";
-              const cancel = document.createElement("button");
-              cancel.className = "asset-milestone-button";
-              cancel.type = "button";
-              cancel.disabled = settlementDemoAttemptFrozen;
-              cancel.dataset.action = "cancel-delete";
-              cancel.textContent = "Cancel";
-              confirmationActions.append(confirm, cancel);
-              item.append(confirmation, confirmationActions);
-              customMilestoneList.append(item);
-              continue;
-            }
-            const fields = document.createElement("div");
-            fields.className = "asset-milestone-item-fields";
-            const label = document.createElement("label");
-            label.className = "asset-milestone-field";
-            label.textContent = "Label";
-            const labelInput = document.createElement("input");
-            labelInput.type = "text";
-            labelInput.maxLength = 80;
-            labelInput.value = milestone.label;
-            labelInput.disabled = settlementDemoAttemptFrozen;
-            labelInput.dataset.field = "label";
-            labelInput.setAttribute("aria-label", `Label for ${milestone.label}`);
-            label.append(labelInput);
-            const date = document.createElement("label");
-            date.className = "asset-milestone-field";
-            date.textContent = "Date";
-            const dateInput = document.createElement("input");
-            dateInput.type = "date";
-            dateInput.value = milestone.date;
-            dateInput.disabled = settlementDemoAttemptFrozen;
-            dateInput.dataset.field = "date";
-            dateInput.setAttribute("aria-label", `Date for ${milestone.label}`);
-            date.append(dateInput);
-            fields.append(label, date);
+            const summary = document.createElement("span");
+            summary.className = "case-milestone-summary";
+            summary.textContent = `${milestone.label} · ${milestone.date}`;
             const actions = document.createElement("div");
-            actions.className = "asset-milestone-item-actions";
-            const save = document.createElement("button");
-            save.className = "asset-milestone-button";
-            save.type = "button";
-            save.disabled = settlementDemoAttemptFrozen;
-            save.dataset.action = "save";
-            save.textContent = "Save changes";
+            actions.className = "asset-milestone-item-actions case-milestone-row-actions";
+            const edit = document.createElement("button");
+            edit.type = "button";
+            edit.className = "asset-milestone-button";
+            edit.textContent = "Edit";
+            edit.disabled = settlementDemoAttemptFrozen;
+            edit.addEventListener("click", () => {
+              const originalContents = [...item.childNodes];
+              const form = document.createElement("form");
+              form.className = "asset-milestone-form";
+              const label = document.createElement("input");
+              label.value = milestone.label;
+              label.maxLength = 80;
+              label.required = true;
+              label.setAttribute("aria-label", "Milestone label");
+              const date = document.createElement("input");
+              date.type = "date";
+              date.value = milestone.date;
+              date.required = true;
+              date.setAttribute("aria-label", "Milestone date");
+              const save = document.createElement("button");
+              save.type = "submit";
+              save.className = "asset-milestone-button primary";
+              save.textContent = "Save date";
+              const cancel = document.createElement("button");
+              cancel.type = "button";
+              cancel.className = "asset-milestone-button";
+              cancel.textContent = "Cancel";
+              cancel.addEventListener("click", () => {
+                item.replaceChildren(...originalContents);
+                edit.focus();
+              });
+              const error = document.createElement("p");
+              error.className = "asset-milestone-error";
+              error.setAttribute("role", "alert");
+              form.append(label, date, save, cancel, error);
+              item.replaceChildren(form);
+              label.focus();
+              form.addEventListener("submit", event => {
+                event.preventDefault();
+                const name = label.value.trim();
+                const duplicate = customMilestones.some(entry =>
+                  entry !== milestone
+                  && entry.label.trim().toLocaleLowerCase() === name.toLocaleLowerCase());
+                if (!name || !isValidMilestoneDate(date.value) || duplicate) {
+                  error.textContent = !name
+                    ? "Enter a label for this custom date."
+                    : !isValidMilestoneDate(date.value)
+                      ? "Choose a valid calendar date."
+                      : "A custom date with this label already exists.";
+                  (!name || duplicate ? label : date).focus();
+                  return;
+                }
+                milestone.label = name;
+                milestone.date = date.value;
+                refreshAssetMilestones();
+                assetMilestoneStatus.textContent = `${name}, ${formatMilestoneDate(date.value)}, updated in this preview only. Nothing was sent or saved.`;
+              });
+            });
             const remove = document.createElement("button");
             remove.className = "asset-milestone-button danger";
             remove.type = "button";
             remove.disabled = settlementDemoAttemptFrozen;
-            remove.dataset.action = "delete";
-            remove.textContent = "Delete";
-            actions.append(save, remove);
-            const error = document.createElement("p");
-            error.className = "asset-milestone-error";
-            error.setAttribute("role", "alert");
-            error.dataset.error = "";
-            item.append(fields, actions, error);
+            remove.textContent = "Remove";
+            remove.addEventListener("click", () => {
+              if (selectedAssetMilestoneId === milestone.id) selectedAssetMilestoneId = "";
+              const label = milestone.label;
+              customMilestones.splice(customMilestones.indexOf(milestone), 1);
+              refreshAssetMilestones();
+              assetMilestoneStatus.textContent = `${label} was removed from this preview. Nothing was sent or saved.`;
+            });
+            actions.append(edit, remove);
+            item.append(summary, actions);
             customMilestoneList.append(item);
           }
         }
@@ -14095,7 +14118,7 @@
             snapshots[settlementDemoAttemptOrdinal] = {
               ...previous,
               outcome: settlementDemoResponseOutcome,
-              counterofferNotes: document.getElementById("settlement-demo-counteroffer-notes").value,
+              counterofferRows: settlementDemoClone(settlementDemoCounterofferRows),
               sent: true,
             };
             const nextDraft = {
@@ -14103,7 +14126,7 @@
               ordinal: nextOrdinal,
               selectedShareBps: demoOfferShares[nextOrdinal - 1] * 100,
               outcome: "",
-              counterofferNotes: "",
+              counterofferRows: [],
               sent: false,
             };
             saveDemoCaseData({
@@ -14134,7 +14157,8 @@
           settlementDemoResponseFiles.hidden = true;
           settlementDemoMarkSent.disabled = false;
           document.getElementById("settlement-demo-counteroffer-panel").hidden = true;
-          document.getElementById("settlement-demo-counteroffer-notes").value = "";
+          settlementDemoCounterofferRows = [];
+          document.getElementById("settlement-demo-counteroffer-rows").replaceChildren();
           settlementDemoAddCounteroffer.hidden = true;
           settlementDemoCounterofferLimit.hidden = true;
           settlementDemoRejectionChoices.hidden = true;
@@ -14572,6 +14596,70 @@
         settlementDemoXlsxDownload.addEventListener("click", () => {
           void downloadDemoSettlementDocument("xlsx");
         });
+        function renderSettlementDemoCounteroffer(editable) {
+          const container = document.getElementById("settlement-demo-counteroffer-rows");
+          if (!container) return;
+          const date = settlementEndDate.value || "";
+          const snapshot = date ? assetSnapshotAtDate(date) : null;
+          if (!snapshot) {
+            container.textContent = "No saved comparison values are available.";
+            return;
+          }
+          if (!settlementDemoCounterofferRows.length) {
+            const share = (demoCounterofferShares[settlementDemoAttemptOrdinal - 1] ?? 50) / 100;
+            settlementDemoCounterofferRows = sampleAssetCategories.map(([, key]) => {
+              const values = snapshot.values[key] || [0, 0];
+              const combined = Number(values[0] || 0) + Number(values[1] || 0);
+              const you = Math.round(combined * share);
+              return { key, you:you, other:combined - you, combined };
+            });
+          }
+          container.replaceChildren();
+          for (const category of sampleAssetCategories) {
+            const [label, key] = category;
+            const saved = settlementDemoCounterofferRows.find(item => item.key === key);
+            if (!saved) continue;
+            const row = document.createElement("section");
+            row.className = "case-counteroffer-row";
+            const heading = document.createElement("h5");
+            heading.textContent = label;
+            row.append(heading);
+            const table = document.createElement("table");
+            table.className = "case-counteroffer-amounts";
+            table.setAttribute("aria-label", `${label} counteroffer amounts`);
+            const head = table.createTHead().insertRow();
+            for (const text of ["", "You", "Other party", "Combined"]) {
+              const cell = document.createElement(text ? "th" : "td");
+              if (text) cell.scope = "col";
+              cell.textContent = text;
+              head.append(cell);
+            }
+            const body = table.createTBody();
+            const amountRow = body.insertRow();
+            const labelCell = document.createElement("th");
+            labelCell.scope = "row";
+            labelCell.textContent = "Counteroffer";
+            amountRow.append(labelCell);
+            for (const [field, partyLabel] of [["you", "You"], ["other", "Other party"], ["combined", "Combined"]]) {
+              const cell = amountRow.insertCell();
+              const input = document.createElement("input");
+              input.type = "number";
+              input.step = "0.01";
+              input.dataset.counterofferField = field;
+              input.value = String(saved[field] ?? 0);
+              input.setAttribute("aria-label", `${label} — Counteroffer — ${partyLabel}`);
+              input.disabled = !editable;
+              input.addEventListener("input", () => {
+                const current = settlementDemoCounterofferRows.find(item => item.key === key);
+                if (current) current[field] = Number(input.value);
+                saveDemoResponseDraft();
+              });
+              cell.append(input);
+            }
+            row.append(table);
+            container.append(row);
+          }
+        }
         settlementDemoMarkSent.addEventListener("click", () => {
           if (assetEditDraft) {
             settlementDemoResponseStatus.textContent = "Save or cancel your asset edits before finalizing this attempt.";
@@ -14593,27 +14681,29 @@
           setSettlementDemoAttemptFrozen(true);
           settlementDemoResponseFiles.hidden = false;
           settlementDemoMarkSent.disabled = true;
-          const outcome = settlementDemoAttemptOrdinal < demoAttemptLimit ? "counteroffer" : "accepted";
-          if (outcome === "counteroffer") {
-            document.getElementById("settlement-demo-counteroffer-notes").value =
-              `Fictional response through the mediator: Alex proposes ${demoCounterofferShares[settlementDemoAttemptOrdinal - 1]}% of the net change to Sam.`;
-          }
           settlementDemoResponseFiles.querySelectorAll('input[name="settlement-demo-response-outcome"]').forEach((input) => {
-            input.closest("label").hidden = input.value !== outcome;
-            input.disabled = input.value !== outcome;
+            input.checked = false;
+            input.disabled = false;
           });
-          const response = settlementDemoResponseFiles.querySelector(
-            `input[name="settlement-demo-response-outcome"][value="${outcome}"]`,
-          );
-          response.checked = true;
-          response.dispatchEvent(new Event("change", { bubbles: true }));
+          settlementDemoResponseOutcome = "";
+          document.getElementById("settlement-demo-counteroffer-panel").hidden = true;
+          settlementDemoResponseStatus.textContent = "Mediator delivery recorded. This attempt is read-only. Select the response you received.";
+          renderSettlementDemoCounteroffer(true);
+          const responseSnapshot = { ...captureSettlementDemoAttempt(), sent: true };
+          saveDemoCaseData({
+            ...demoCaseData,
+            attempt_snapshots: { ...demoCaseData.attempt_snapshots, [settlementDemoAttemptOrdinal]: responseSnapshot },
+            current_draft: responseSnapshot,
+          });
         });
-        document.getElementById("settlement-demo-counteroffer-notes").addEventListener("change", saveDemoResponseDraft);
         settlementDemoResponseFiles.querySelectorAll('input[name="settlement-demo-response-outcome"]').forEach((input) => {
           input.addEventListener("change", () => {
             settlementDemoResponseOutcome = input.value;
             document.getElementById("settlement-demo-counteroffer-panel").hidden =
               settlementDemoResponseOutcome !== "counteroffer";
+            if (settlementDemoResponseOutcome === "counteroffer") {
+              renderSettlementDemoCounteroffer(true);
+            }
             const canContinue = settlementDemoAttemptOrdinal < demoAttemptLimit;
             settlementDemoAddCounteroffer.hidden =
               settlementDemoResponseOutcome !== "counteroffer" || !canContinue;
@@ -14747,34 +14837,6 @@
           if (settlementDemoAttemptFrozen) return;
           renderAssetSnapshot(selectedAssetYearIndex + 1);
         });
-        standardMilestoneList.addEventListener("click", (event) => {
-          if (settlementDemoAttemptFrozen) return;
-          const target = event.target instanceof Element ? event.target : null;
-          const actionButton = target?.closest("[data-action]");
-          const item = target?.closest(".asset-milestone-item");
-          if (!actionButton || !item) return;
-          const milestone = standardMilestones.find(
-            (entry) => entry.id === item.dataset.milestoneId,
-          );
-          if (!milestone) return;
-          const error = item.querySelector("[data-error]");
-          if (actionButton.dataset.action === "reset-standard") {
-            milestone.overrideDate = "";
-            refreshAssetMilestones();
-            return;
-          }
-          if (actionButton.dataset.action !== "save-standard") return;
-          const dateInput = item.querySelector('[data-field="date"]');
-          const date = dateInput.value;
-          if (!isValidMilestoneDate(date)) {
-            error.textContent = "Choose a valid calendar date.";
-            dateInput.focus();
-            return;
-          }
-          milestone.overrideDate = date;
-          refreshAssetMilestones();
-          assetMilestoneStatus.textContent = `${milestone.label}, ${formatMilestoneDate(date)}, user-overridden in this preview only. Nothing was sent or saved.`;
-        });
         standardMilestoneList.addEventListener("input", updateSettlementDemoInheritedIndicators);
         customMilestoneForm.addEventListener("submit", (event) => {
           event.preventDefault();
@@ -14806,66 +14868,6 @@
           assetMilestoneStatus.textContent = `${label}, ${formatMilestoneDate(date)}, added to this preview only. Nothing was sent or saved.`;
         });
         customMilestoneList.addEventListener("input", updateSettlementDemoInheritedIndicators);
-        customMilestoneList.addEventListener("click", (event) => {
-          if (settlementDemoAttemptFrozen) return;
-          const target = event.target instanceof Element ? event.target : null;
-          const actionButton = target?.closest("[data-action]");
-          const item = target?.closest(".asset-milestone-item");
-          if (!actionButton || !item) return;
-          const milestone = customMilestones.find(
-            (entry) => entry.id === item.dataset.milestoneId,
-          );
-          if (!milestone) return;
-          const action = actionButton.dataset.action;
-          if (action === "delete") {
-            milestone.pendingDelete = true;
-            renderCustomMilestoneList();
-            customMilestoneList.querySelector('[data-action="confirm-delete"]')?.focus();
-            return;
-          }
-          if (action === "cancel-delete") {
-            delete milestone.pendingDelete;
-            renderCustomMilestoneList();
-            customMilestoneList.querySelector(
-              `[data-milestone-id="${milestone.id}"] [data-action="delete"]`,
-            )?.focus();
-            return;
-          }
-          if (action === "confirm-delete") {
-            const label = milestone.label;
-            customMilestones.splice(customMilestones.indexOf(milestone), 1);
-            if (selectedAssetMilestoneId === milestone.id) {
-              selectedAssetMilestoneId = "";
-            }
-            refreshAssetMilestones();
-            assetMilestoneStatus.textContent = `${label} was removed from this preview. Nothing was sent or saved.`;
-            return;
-          }
-          if (action !== "save") return;
-          const labelInput = item.querySelector('[data-field="label"]');
-          const dateInput = item.querySelector('[data-field="date"]');
-          const label = labelInput.value.trim();
-          const date = dateInput.value;
-          const duplicate = customMilestones.some(
-            (entry) => entry !== milestone
-              && entry.label.trim().toLocaleLowerCase() === label.toLocaleLowerCase(),
-          );
-          const error = item.querySelector("[data-error]");
-          if (!label || !isValidMilestoneDate(date) || duplicate) {
-            error.textContent = !label
-              ? "Enter a label for this custom date."
-              : !isValidMilestoneDate(date)
-                ? "Choose a valid calendar date."
-                : "A custom date with this label already exists.";
-            (!label || duplicate ? labelInput : dateInput).focus();
-            return;
-          }
-          milestone.label = label;
-          milestone.date = date;
-          delete milestone.pendingDelete;
-          refreshAssetMilestones();
-          assetMilestoneStatus.textContent = `${label}, ${formatMilestoneDate(date)}, updated in this preview only. Nothing was sent or saved.`;
-        });
         assetMilestoneSelector.addEventListener("change", () => {
           if (settlementDemoAttemptFrozen) return;
           selectAssetMilestone(assetMilestoneSelector.value);
