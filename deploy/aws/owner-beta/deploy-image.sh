@@ -138,7 +138,6 @@ PY
       --tasks "$task_arn" \
       --query 'tasks[0].{stoppedReason:stoppedReason,stopCode:stopCode,containers:containers[?name==`bootstrap`].[name,reason,exitCode]}' \
       --output table >&2 || true
-    task_id="${task_arn##*/}"
     log_group="$(
       aws ecs describe-task-definition \
         --region "$region" \
@@ -147,13 +146,27 @@ PY
         --output text 2>/dev/null || true
     )"
     if [[ -n "$log_group" && "$log_group" != "None" ]]; then
-      aws logs filter-log-events \
-        --region "$region" \
-        --log-group-name "$log_group" \
-        --filter-pattern "$task_id" \
-        --limit 100 \
-        --query 'events[].message' \
-        --output text >&2 || true
+      printf 'Bootstrap CloudWatch log group: %s\n' "$log_group" >&2
+      stream_names="$(
+        aws logs describe-log-streams \
+          --region "$region" \
+          --log-group-name "$log_group" \
+          --order-by LastEventTime \
+          --descending \
+          --limit 5 \
+          --query 'logStreams[].logStreamName' \
+          --output text 2>/dev/null || true
+      )"
+      for stream_name in $stream_names; do
+        printf 'Bootstrap CloudWatch stream: %s\n' "$stream_name" >&2
+        aws logs get-log-events \
+          --region "$region" \
+          --log-group-name "$log_group" \
+          --log-stream-name "$stream_name" \
+          --limit 100 \
+          --query 'events[].message' \
+          --output text >&2 || true
+      done
     fi
     printf 'UAT bootstrap task failed; inspect its redacted CloudWatch logs.\n' >&2
     exit 1
