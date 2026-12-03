@@ -10664,8 +10664,11 @@
           });
           intakeItem.append(intakeButton);
           list.append(intakeItem);
-          const accepted = completion || (demoCaseData?.current_draft?.sent
-            && demoCaseData.current_draft.outcome === "accepted");
+          const accepted = completion
+            || (demoCaseData?.current_draft?.sent
+              && demoCaseData.current_draft.outcome === "accepted")
+            || Object.values(demoCaseData?.attempt_snapshots || {})
+              .some((snapshot) => snapshot?.sent && snapshot?.outcome === "accepted");
           const acceptedSelected = completion || (demoFileManagerMode
             && demoQuery.get("step") === "accepted" && accepted);
           for (let ordinal = 1; ordinal <= settlementDemoAttemptOrdinal; ordinal += 1) {
@@ -10784,6 +10787,14 @@
             });
             item.append(button);
             list.append(item);
+          }
+          const accepted = (demoCaseData?.current_draft?.sent
+            && demoCaseData.current_draft.outcome === "accepted")
+            || Object.values(demoCaseData?.attempt_snapshots || {})
+              .some((snapshot) => snapshot?.sent && snapshot?.outcome === "accepted");
+          if (accepted) {
+            appendAcceptedOfferStep(list,
+              `/demo/settlement-completion?source=${demoSource}&demo_case_id=${encodeURIComponent(demoCurrentCaseId)}`);
           }
           status.textContent = "Information gathering is the current step.";
         }
