@@ -132,6 +132,29 @@ PY
     --query 'tasks[0].containers[?name==`bootstrap`].exitCode | [0]' \
     --output text)"
   if [[ "$exit_code" != "0" ]]; then
+    aws ecs describe-tasks \
+      --region "$region" \
+      --cluster "$cluster" \
+      --tasks "$task_arn" \
+      --query 'tasks[0].{stoppedReason:stoppedReason,stopCode:stopCode,containers:containers[?name==`bootstrap`].[name,reason,exitCode]}' \
+      --output table >&2 || true
+    task_id="${task_arn##*/}"
+    log_group="$(
+      aws ecs describe-task-definition \
+        --region "$region" \
+        --task-definition "$bootstrap_task_definition" \
+        --query 'taskDefinition.containerDefinitions[?name==`bootstrap`].logConfiguration.options.`awslogs-group` | [0]' \
+        --output text 2>/dev/null || true
+    )"
+    if [[ -n "$log_group" && "$log_group" != "None" ]]; then
+      aws logs filter-log-events \
+        --region "$region" \
+        --log-group-name "$log_group" \
+        --filter-pattern "$task_id" \
+        --limit 100 \
+        --query 'events[].message' \
+        --output text >&2 || true
+    fi
     printf 'UAT bootstrap task failed; inspect its redacted CloudWatch logs.\n' >&2
     exit 1
   fi
