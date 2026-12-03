@@ -8,6 +8,8 @@ const homepageImageNames = [
   "information-gathering",
   "attempt-1",
   "counteroffer",
+  "word-preview",
+  "excel-preview",
   "attempt-2",
   "accepted-choice",
   "offer-accepted",
@@ -368,13 +370,15 @@ test("homepage carousel supports direct navigation and pauses for reduced motion
   await expect(page.getByRole("button", { name: "Play slideshow" })).toBeVisible();
   await page.clock.fastForward(13000);
   await expect(image).toHaveAttribute("src", "/homepage-preview/information-gathering-light.png");
-  await page.getByRole("button", { name: "Show slide 5: Accepted response" }).click();
-  await expect(image).toHaveAttribute("src", "/homepage-preview/accepted-choice-light.png");
+  await page.getByRole("button", { name: "Show slide 4: Word draft preview" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/word-preview-light.png");
   await page.getByRole("button", { name: "Previous screenshot" }).click();
-  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-2-light.png");
+  await expect(image).toHaveAttribute("src", "/homepage-preview/counteroffer-light.png");
+  await page.getByRole("button", { name: "Show slide 5: Excel schedule preview" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/excel-preview-light.png");
   await page.getByRole("combobox", { name: "Theme" }).selectOption({ label: "Dark" });
-  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-2-dark.png");
-  await page.getByRole("button", { name: "Show slide 6: Offer accepted" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/excel-preview-dark.png");
+  await page.getByRole("button", { name: "Show slide 8: Offer accepted" }).click();
   await expect(image).toHaveAttribute("src", "/homepage-preview/offer-accepted-dark.png");
   fixture.verify();
 });
