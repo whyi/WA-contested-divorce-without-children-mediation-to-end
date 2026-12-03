@@ -35,6 +35,7 @@ def task_definition_for_image(
     *,
     google_client_id: str = "",
     google_client_secret_arn: str = "",
+    preview_membership_lock: bool = True,
 ) -> dict[str, Any]:
     if bool(google_client_id) != bool(google_client_secret_arn):
         raise ValueError("Google client ID and secret ARN must be configured together.")
@@ -64,6 +65,15 @@ def task_definition_for_image(
         )
     for container in containers:
         container["image"] = image
+        if container.get("name") == required_container_name:
+            names = {"PREVIEW_MEMBERSHIP_LOCK"}
+            container["environment"] = [
+                entry for entry in container.get("environment", [])
+                if entry["name"] not in names
+            ] + [{
+                "name": "PREVIEW_MEMBERSHIP_LOCK",
+                "value": "true" if preview_membership_lock else "false",
+            }]
         if google_client_id:
             names = {"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"}
             container["environment"] = [
@@ -92,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
         required_container_name,
         google_client_id=os.environ.get("UAT_GOOGLE_CLIENT_ID", ""),
         google_client_secret_arn=os.environ.get("UAT_GOOGLE_CLIENT_SECRET_ARN", ""),
+        preview_membership_lock=os.environ.get(
+            "UAT_PREVIEW_MEMBERSHIP_LOCK", "true"
+        ).strip().lower() in {"1", "true", "yes"},
     )
     with Path(output_path).open("w", encoding="utf-8") as output_file:
         json.dump(task_definition, output_file)

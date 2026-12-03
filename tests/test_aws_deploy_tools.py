@@ -38,6 +38,32 @@ build_database_url = DATABASE_URL_MODULE.build_database_url
 
 
 class TaskDefinitionImageTests(unittest.TestCase):
+    def test_injects_preview_membership_lock_into_application_environment(self) -> None:
+        described = {
+            "containerDefinitions": [{
+                "name": "api",
+                "environment": [
+                    {"name": "PREVIEW_MEMBERSHIP_LOCK", "value": "false"},
+                    {"name": "OWNER_BETA_ENABLED", "value": "true"},
+                ],
+            }],
+        }
+        result = task_definition_for_image(
+            described,
+            "repo:preview",
+            "api",
+            preview_membership_lock=True,
+        )
+        environment = result["containerDefinitions"][0]["environment"]
+        self.assertIn(
+            {"name": "PREVIEW_MEMBERSHIP_LOCK", "value": "true"},
+            environment,
+        )
+        self.assertIn(
+            {"name": "OWNER_BETA_ENABLED", "value": "true"},
+            environment,
+        )
+
     def test_injects_google_configuration_without_reading_secret_or_losing_settings(self) -> None:
         secret_arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:google-secret-abcdef"
         described = {
