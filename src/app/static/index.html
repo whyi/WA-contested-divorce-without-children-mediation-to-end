@@ -2104,6 +2104,36 @@
           padding: 8px 0;
         }
       }
+
+      /* Sitewide button hover treatment. Preserve dedicated primary/danger hover states. */
+      button:not(:disabled):hover:not(.button-primary):not(.completion-primary):not(.nav-cta):not(.account-danger-button):not(.asset-milestone-button.primary):not(.asset-milestone-button.danger):not(.asset-table-action.primary):not(.app-dialog-confirm),
+      [role="button"]:hover,
+      summary:hover,
+      .button-secondary:hover,
+      .onboarding-action:hover,
+      .case-mode-choice:hover,
+      .scenario-choice:hover,
+      .demo-file-picker-label:hover,
+      .demo-case-nav-link:hover,
+      .asset-milestone-button:not(.primary):hover:not(:disabled),
+      .account-edit-button:hover:not(:disabled),
+      .account-edit-cancel:hover:not(:disabled),
+      .dashboard-retry:hover,
+      .wizard-add:hover,
+      .wizard-remove:hover,
+      .wizard-clear:hover,
+      .demo-file-action:hover {
+        border-color: var(--green);
+        color: var(--green-dark);
+        background: var(--theme-background-edf4ee);
+      }
+
+      button:not(:disabled),
+      [role="button"],
+      summary,
+      .demo-file-picker-label {
+        transition: color .18s ease, border-color .18s ease, background-color .18s ease, transform .18s ease;
+      }
     </style>
   </head>
   <body>
