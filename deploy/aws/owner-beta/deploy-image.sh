@@ -210,6 +210,25 @@ if ! aws ecs wait services-stable --region "$region" --cluster "$cluster" --serv
     --services "$service" \
     --query 'services[0].{deployments:deployments,events:events[0:10],runningCount:runningCount,pendingCount:pendingCount,desiredCount:desiredCount}' \
     --output table >&2 || true
+  app_log_group="$(
+    aws ecs describe-task-definition \
+      --region "$region" \
+      --task-definition "$app_task_definition" \
+      --query 'taskDefinition.containerDefinitions' \
+      --output json 2>/dev/null |
+    python3 -c 'import json,sys; data=json.load(sys.stdin); print(next((c.get(\"logConfiguration\", {}).get(\"options\", {}).get(\"awslogs-group\", \"\") for c in data if c.get(\"name\") == \"api\"), \"\"))' 2>/dev/null || true
+  )"
+  if [[ -n "$app_log_group" && "$app_log_group" != "None" ]]; then
+    app_start_time="$(python3 -c 'import time; print(int((time.time() - 900) * 1000))')"
+    printf 'Application CloudWatch recent events:\n' >&2
+    aws logs filter-log-events \
+      --region "$region" \
+      --log-group-name "$app_log_group" \
+      --start-time "$app_start_time" \
+      --limit 100 \
+      --query 'events[].message' \
+      --output text >&2 || true
+  fi
   task_arns="$(
     aws ecs list-tasks \
       --region "$region" \

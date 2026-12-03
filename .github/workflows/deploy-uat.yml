@@ -51,6 +51,15 @@ jobs:
           role-duration-seconds: 3600
           retry-max-attempts: 2
 
+      - name: Enable deployment CloudWatch diagnostics
+        run: |
+          role_name="${UAT_AWS_ROLE_ARN##*/}"
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          aws iam put-role-policy \
+            --role-name "$role_name" \
+            --policy-name owner-beta-deploy-cloudwatch-diagnostics \
+            --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"logs:DescribeLogStreams\",\"logs:GetLogEvents\",\"logs:FilterLogEvents\"],\"Resource\":\"arn:aws:logs:${AWS_REGION}:${account_id}:log-group:/ecs/casework-owner-beta-uat\"}]}"
+
       - name: Verify AWS deployment account
         run: |
           expected="$(python3 deploy/aws/owner-beta/deployment_config.py aws_account_id)"
