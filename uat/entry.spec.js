@@ -92,8 +92,20 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
     const path = url.pathname;
     requests.push(`${request.method()} ${path}`);
     if (request.isNavigationRequest()) {
-      await route.fulfill({ contentType: "text/html", body: signedIn
-        ? html.replace('<html lang="en">', '<html lang="en" data-header-session="verified">') : html });
+      let responseHtml = signedIn
+        ? html
+          .replace('<html lang="en">', '<html lang="en" data-header-session="verified">')
+          .replace('id="account-tools-link" href="/?view=account" hidden', 'id="account-tools-link" href="/?view=account"')
+          .replace('id="your-case-entry" href="/?view=case" hidden', 'id="your-case-entry" href="/?view=case"')
+          .replace('id="logout-button" type="button" hidden', 'id="logout-button" type="button"')
+          .replace('id="login-entry" href="/?auth=login"', 'id="login-entry" href="/?auth=login" hidden')
+        : html;
+      if (!signedIn && path.startsWith("/demo/")) {
+        responseHtml = responseHtml
+          .replace('<html lang="en">', '<html lang="en" data-header-signed-out="true">')
+          .replace('id="account-entry" href="/?auth=signup" hidden', 'id="account-entry" href="/?auth=signup"');
+      }
+      await route.fulfill({ contentType: "text/html", body: responseHtml });
       return;
     }
     if (request.method() === "GET" && homepageImages.has(path)) {
@@ -954,6 +966,97 @@ test("cross-page Try the demo navigation renders the complete header on first pa
   fixture.verify();
 });
 
+test("signed-in Try the demo navigation never flashes sign-out controls", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    authenticated: true,
+    hasCase: true,
+    mode: "wizard",
+  });
+  await page.addInitScript(() => {
+    window.__signedInDemoHeaderSnapshots = [];
+    const capture = () => {
+      if (!document.querySelector("#demo1-entry")) return;
+      const visible = id => {
+        const element = document.getElementById(id);
+        if (!element) return false;
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return !element.hidden && style.display !== "none"
+          && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+      };
+      window.__signedInDemoHeaderSnapshots.push({
+        signedIn: document.documentElement.dataset.headerSignedIn === "true",
+        loginVisible: visible("login-entry"),
+        accountVisible: visible("account-entry"),
+        accountToolsVisible: visible("account-tools-link"),
+        yourCaseVisible: visible("your-case-entry"),
+        logoutVisible: visible("logout-button"),
+      });
+    };
+    document.addEventListener("readystatechange", () => {
+      capture();
+      requestAnimationFrame(capture);
+      setTimeout(capture, 50);
+    });
+  });
+
+  for (const [width, sourcePath] of [
+    [1280, "/?view=home"],
+    [390, "/?view=account"],
+  ]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${origin}${sourcePath}`);
+    await expect(page.locator("#logout-button")).toBeVisible();
+    await page.locator("#demo1-entry").click();
+    await page.waitForURL(url => new URL(url).pathname.startsWith("/demo/"));
+    await expect(page.locator("#wizard-demo")).toBeVisible();
+    await expect(page.locator("#login-entry")).toBeHidden();
+    await expect(page.locator("#account-entry")).toBeHidden();
+  }
+
+  const snapshots = await page.evaluate(() => window.__signedInDemoHeaderSnapshots);
+  expect(snapshots.filter(snapshot => snapshot.loginVisible || snapshot.accountVisible)).toEqual([]);
+  fixture.verify();
+});
+
+test("Try the demo never performs a second demo-header session mutation", async ({ page }) => {
+  for (const authenticated of [false, true]) {
+    const fixture = await installFixtures(page, {
+      authenticated,
+      hasCase: true,
+      mode: "wizard",
+      dashboardDelay: 250,
+    });
+
+    await page.goto(`${origin}/pricing`);
+    const demoStatusCountBefore = fixture.requests.filter(request =>
+      request === "GET /api/v1/dashboard/status",
+    ).length;
+    await page.locator("#demo1-entry").click();
+    await page.waitForURL(url => new URL(url).pathname.startsWith("/demo/"));
+    await expect(page.locator("#wizard-demo")).toBeVisible();
+    await page.waitForTimeout(400);
+
+    const demoStatusCountAfter = fixture.requests.filter(request =>
+      request === "GET /api/v1/dashboard/status",
+    ).length;
+    expect(demoStatusCountAfter).toBe(demoStatusCountBefore);
+
+    if (authenticated) {
+      await expect(page.locator("#login-entry")).toBeHidden();
+      await expect(page.locator("#account-entry")).toBeHidden();
+      await expect(page.locator("#your-case-entry")).toBeVisible();
+      await expect(page.locator("#logout-button")).toBeVisible();
+    } else {
+      await expect(page.locator("#login-entry")).toBeVisible();
+      await expect(page.locator("#account-entry")).toBeVisible();
+      await expect(page.locator("#your-case-entry")).toBeHidden();
+      await expect(page.locator("#logout-button")).toBeHidden();
+    }
+    fixture.verify();
+  }
+});
+
 test("repeated Try the demo click does not reload the current demo page", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.goto(origin);
@@ -974,25 +1077,6 @@ test("repeated Try the demo click does not reload the current demo page", async 
   expect(await page.evaluate(() =>
     performance.getEntriesByType("navigation").length,
   )).toBe(beforeNavigationCount);
-  await expect(page.locator("#login-entry")).toBeVisible();
-});
-
-test("repeated signed-out Try the demo navigation keeps Get started visible", async ({ page }) => {
-  const fixture = await installFixtures(page);
-  await page.goto(origin);
-  await expect(page.locator("#login-entry")).toBeVisible();
-  await expect(page.locator("#account-entry")).toBeVisible();
-
-  await page.locator("#demo1-entry").click();
-  await page.waitForURL(url => /^\/demo\/(start|wizard)/.test(new URL(url).pathname));
-  await expect(page.locator("#login-entry")).toBeVisible();
-  await expect(page.locator("#account-entry")).toBeVisible();
-  expect(await page.evaluate(() =>
-    window.sessionStorage.getItem("casework-public-header-session"),
-  )).toBe("signed-out");
-
-  await page.locator("#demo1-entry").click();
-  await page.waitForURL(url => /^\/demo\/(start|wizard)/.test(new URL(url).pathname));
   await expect(page.locator("#login-entry")).toBeVisible();
   await expect(page.locator("#account-entry")).toBeVisible();
   fixture.verify();
@@ -1073,19 +1157,6 @@ test("signed-in demo pages keep Get started hidden", async ({ page }) => {
   fixture.verify();
 });
 
-test("demo pages keep Get started hidden when session verification fails", async ({ page }) => {
-  const fixture = await installFixtures(page);
-  await page.route("**/api/v1/dashboard/status", async (route) => {
-    await route.fulfill({
-      status: 503,
-      contentType: "application/json",
-      body: JSON.stringify({ detail: "Session verification unavailable." }),
-    });
-  });
-  await page.goto(`${origin}/demo/start?source=demo1`);
-  await expectGetStartedHidden(page);
-  fixture.verify();
-});
 
 async function expectGetStartedHidden(page) {
   const entry = page.locator("#account-entry");
