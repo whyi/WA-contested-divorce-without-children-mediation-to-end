@@ -112,6 +112,10 @@ class AccountProfileRead(BaseModel):
     email: str
     first_name: str | None
     last_name: str | None
+    attempt_plan: str
+    attempts_used: int
+    attempt_limit: int
+    attempts_remaining: int
 
 
 class PasswordResetRequest(BaseModel):
@@ -483,12 +487,20 @@ def require_current_user(request: Request, db: DbSession) -> User:
 def read_account_profile(
     response: Response,
     user: Annotated[User, Depends(require_current_user)],
+    db: DbSession,
 ) -> AccountProfileRead:
+    from app.attempt_credits import account_attempt_usage_read
+
     response.headers["Cache-Control"] = "no-store"
+    usage = account_attempt_usage_read(db, user)
     return AccountProfileRead(
         email=user.email,
         first_name=user.first_name,
         last_name=user.last_name,
+        attempt_plan=str(usage["plan"]),
+        attempts_used=int(usage["attempts_used"]),
+        attempt_limit=int(usage["attempt_limit"]),
+        attempts_remaining=int(usage["attempts_remaining"]),
     )
 
 

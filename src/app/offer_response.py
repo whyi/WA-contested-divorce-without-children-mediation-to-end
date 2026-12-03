@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.attempt_finalization import is_finalized
-from app.attempt_credits import require_attempt_within_plan
+from app.attempt_credits import reserve_account_attempt
 from app.auth_routes import require_current_user
 from app.config import get_settings
 from app.database import get_db
@@ -314,6 +314,12 @@ def _create_initial_attempt(
             status_code=409,
             detail="Continue the saved negotiation attempt before selecting another scenario.",
         )
+    reserve_account_attempt(
+        db,
+        user,
+        case_id=case.id,
+        attempt_ordinal=1,
+    )
     snapshot = _attempt_snapshot(db, case, selection)
     selected_scenario = snapshot["scenario"]["result"]["scenario"]
     editable_axes = {
@@ -1677,7 +1683,13 @@ def continue_offer_response(
             )
         )
         if next_attempt is None:
-            require_attempt_within_plan(user, attempt.attempt_ordinal + 1)
+            reserve_account_attempt(
+                db,
+                user,
+                case_id=case.id,
+                attempt_ordinal=attempt.attempt_ordinal + 1,
+                predecessor_id=attempt.id,
+            )
             next_selection = SettlementScenarioSelection(
                 id=uuid4(),
                 case_id=case.id,

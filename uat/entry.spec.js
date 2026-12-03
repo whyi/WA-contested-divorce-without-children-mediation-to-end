@@ -159,7 +159,15 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
       const fixtures = {
         [`/cases/${caseId}/workspace`]: { ...workspace, intake: { ...workspace.intake, ...intake } },
         "/api/auth/providers": { google: false },
-        "/api/auth/account": { email: "synthetic@example.invalid", first_name: "Synthetic", last_name: "User" },
+        "/api/auth/account": {
+          email: "synthetic@example.invalid",
+          first_name: "Synthetic",
+          last_name: "User",
+          attempt_plan: "free",
+          attempts_used: 0,
+          attempt_limit: 1,
+          attempts_remaining: 1,
+        },
         "/api/v1/closed-cases": { cases: [] },
         "/api/v1/support/config": { contact_url: null },
         "/api/billing/packages": { packages: [] },
@@ -197,6 +205,18 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
         body = { revision:0, attempt_ordinal:ordinal, attempt_limit:1, sent:false,
           outcome:null, notes:"", document_ids:[], sent_filenames:[], selection:null,
           downloaded_formats:[], stopped:false, completed:false, accepted_document_ids:[] };
+        await route.fulfill({ contentType:"application/json", body:JSON.stringify(body) });
+        return;
+      }
+      if (/^\/cases\/[^/]+\/permanent-deletion$/.test(path) && !Object.hasOwn(fixtures, path)) {
+        body = {
+          plan: "essential",
+          attempts_used: 2,
+          attempt_limit: 3,
+          attempts_remaining: 1,
+          case_attempts_used: 1,
+          attempts_remaining_after_deletion: 1,
+        };
         await route.fulfill({ contentType:"application/json", body:JSON.stringify(body) });
         return;
       }
@@ -4509,6 +4529,10 @@ for (const paid of [false, true]) {
         "/api/auth/account": {
           email: "long-synthetic-account-address-for-layout@example.invalid",
           first_name: "Synthetic", last_name: "User",
+          attempt_plan: paid ? "essential" : "free",
+          attempts_used: 1,
+          attempt_limit: paid ? 3 : 1,
+          attempts_remaining: paid ? 2 : 0,
         },
         "/api/billing/account/entitlement": { status: paid ? "paid" : "free" },
       },
@@ -4521,7 +4545,13 @@ for (const paid of [false, true]) {
       await expect(page.locator("#plan-action")).toHaveText("Buy credits");
       await expect(page.locator("#account-profile h3")).toHaveCount(0);
       const rows = page.locator("#account-profile dl > div:visible");
-      await expect(rows.locator("dt")).toHaveText(["First name", "Last name", "Email", "Password", "Your plan"]);
+      await expect(rows.locator("dt")).toHaveText([
+        "First name", "Last name", "Email", "Password",
+        "Attempts used", "Attempt limit", "Attempts remaining", "Your plan",
+      ]);
+      await expect(page.locator("#account-profile-attempts-used")).toHaveText("1");
+      await expect(page.locator("#account-profile-attempt-limit")).toHaveText(paid ? "3" : "1");
+      await expect(page.locator("#account-profile-attempts-remaining")).toHaveText(paid ? "2" : "0");
       await expect(page.locator("#account-profile-password")).toHaveText("Not displayed for security");
       let previousBottom = 0;
       for (const row of await rows.all()) {
@@ -4544,7 +4574,9 @@ for (const paid of [false, true]) {
           return range.getClientRects().length;
         })).toBe(1);
       }
-      await expect(page.locator("#plan-summary")).toContainText(paid ? "3 attempts" : "1 attempt");
+      await expect(page.locator("#plan-summary")).toContainText(
+        paid ? "3 cumulative account attempts" : "1 cumulative account attempt",
+      );
       await expect(page.locator("#account-tools > .plan-card")).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.locator("#plan-action").click();
@@ -4702,7 +4734,15 @@ test("Account shows the signed-in email and names and labels paid entitlement Es
   const fixture = await installFixtures(page, {
     authenticated: true,
     extraReads: {
-      "/api/auth/account": { email: "essential@example.invalid", first_name: "Essential", last_name: "Tester" },
+      "/api/auth/account": {
+        email: "essential@example.invalid",
+        first_name: "Essential",
+        last_name: "Tester",
+        attempt_plan: "essential",
+        attempts_used: 2,
+        attempt_limit: 3,
+        attempts_remaining: 1,
+      },
       "/api/billing/account/entitlement": { status: "paid" },
     },
   });
@@ -4711,6 +4751,9 @@ test("Account shows the signed-in email and names and labels paid entitlement Es
   await expect(page.locator("#account-profile-email")).toHaveText("essential@example.invalid");
   await expect(page.locator("#account-profile-first-name")).toHaveText("Essential");
   await expect(page.locator("#account-profile-last-name")).toHaveText("Tester");
+  await expect(page.locator("#account-profile-attempts-used")).toHaveText("2");
+  await expect(page.locator("#account-profile-attempt-limit")).toHaveText("3");
+  await expect(page.locator("#account-profile-attempts-remaining")).toHaveText("1");
   await expect(page.locator("#plan-name")).toHaveText("Essential plan");
   await expect(page.locator("#plan-name")).not.toHaveText("Free plan");
   fixture.verify();
