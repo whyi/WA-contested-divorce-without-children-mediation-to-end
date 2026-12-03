@@ -2483,10 +2483,10 @@
             <nav class="demo-case-navigation" id="demo-case-navigation" aria-label="Demo case navigation" hidden>
               <div class="demo-case-nav-context">
                 <span class="demo-case-nav-status" id="demo-current-case-status">Active case</span>
+                <p class="demo-attempt-progress-status" id="demo-attempt-progress-status" role="status" aria-live="polite"></p>
               </div>
               <nav class="demo-attempt-progress" id="demo-attempt-progress" aria-label="Demo negotiation attempts" hidden>
                 <ol id="demo-attempt-progress-list"></ol>
-                <p class="demo-attempt-progress-status" id="demo-attempt-progress-status" role="status" aria-live="polite"></p>
               </nav>
               <p class="demo-case-state-status" id="demo-case-state-status" role="status" aria-live="polite" hidden></p>
             </nav>
@@ -6917,7 +6917,6 @@
           progress.style.setProperty("--case-progress-width", `${columns * 84 + 4}px`);
           updateCaseProgressArrows(progress, list);
           const progressStatus = document.getElementById(intake ? "wizard-case-progress-status" : "demo-attempt-progress-status");
-          if (!intake && progressStatus.previousElementSibling !== caseStatus) caseStatus.after(progressStatus);
           progressStatus.textContent =
             intake ? (intakeReadOnly ? "Information gathering is read-only." : "Information gathering is the current step.")
               : acceptedSelected ? "Offer Accepted is the current step."

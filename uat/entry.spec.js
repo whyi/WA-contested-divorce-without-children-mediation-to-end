@@ -5295,6 +5295,9 @@ for (const width of [1280, 768, 390]) {
       const eyebrow = document.querySelector("#wizard-demo .eyebrow").getBoundingClientRect();
       return eyebrow.top - nav.bottom;
     });
+    const wizardNavigationHeight = await page.locator("#wizard-case-navigation").evaluate(element =>
+      element.getBoundingClientRect().height
+    );
     const wizardPadding = await page.locator("#wizard-demo .wizard-shell").evaluate(() => {
       const style = getComputedStyle(document.querySelector("#wizard-demo .wizard-shell"));
       return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
@@ -5308,11 +5311,15 @@ for (const width of [1280, 768, 390]) {
       const eyebrow = document.querySelector("#case-asset-layout .eyebrow").getBoundingClientRect();
       return eyebrow.top - nav.bottom;
     });
+    const attemptNavigationHeight = await page.locator("#demo-case-navigation").evaluate(element =>
+      element.getBoundingClientRect().height
+    );
     expect(Math.abs(wizard.width - attempt.width)).toBeLessThanOrEqual(1);
     expect(Math.abs(wizard.x - attempt.x)).toBeLessThanOrEqual(1);
     expect(Math.abs((wizard.y - wizardTopbar.y - wizardTopbar.height)
       - (attempt.y - attemptTopbar.y - attemptTopbar.height))).toBeLessThanOrEqual(1);
     expect(Math.abs(wizardDividerGap - attemptDividerGap)).toBeLessThanOrEqual(1);
+    expect(Math.abs(wizardNavigationHeight - attemptNavigationHeight)).toBeLessThanOrEqual(1);
     const attemptPadding = await page.locator("#account-dashboard > .dashboard-panel").evaluate(() => {
       const style = getComputedStyle(document.querySelector("#account-dashboard > .dashboard-panel"));
       return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
