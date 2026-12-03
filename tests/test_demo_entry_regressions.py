@@ -7,6 +7,20 @@ from app.main import app
 
 
 class DemoEntryRegressionTests(unittest.TestCase):
+    def test_demo_pages_mark_verified_signed_in_session_in_initial_html(self) -> None:
+        with patch("app.main.require_current_user"), TestClient(app, follow_redirects=False) as client:
+            client.cookies.set("auth_access", "synthetic-valid-session")
+            for path in (
+                "/demo/start?source=demo1",
+                "/demo?source=demo1&demo_case_id=synthetic",
+                "/demo/wizard?source=demo1&demo_case_id=synthetic",
+                "/demo/settlement-completion?source=demo1&demo_case_id=synthetic",
+            ):
+                with self.subTest(path=path):
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn('data-header-session="verified"', response.text)
+
     def test_demo_one_and_real_wizard_are_available(self) -> None:
         with patch("app.main.require_current_user"), TestClient(app, follow_redirects=False) as client:
             for path in (

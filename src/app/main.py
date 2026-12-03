@@ -536,24 +536,28 @@ def _application_page(*, signed_in: bool = False) -> HTMLResponse:
     return HTMLResponse(html, headers={"Cache-Control": "no-store", "Vary": "Cookie, Authorization"})
 
 
+def _verified_public_page_session(request: Request) -> bool:
+    if not (request.cookies.get("auth_access") or request.headers.get("authorization", "").startswith("Bearer ")):
+        return False
+    try:
+        with SessionLocal() as db:
+            require_current_user(request, db)
+        return True
+    except HTTPException as error:
+        if error.status_code == 401 or (
+            error.status_code == 503 and error.detail == "Authentication is not configured."
+        ):
+            return False
+        raise
+    except SQLAlchemyError as error:
+        log_failure_event(logger, "public_page_session_check_failed", error)
+        raise HTTPException(status_code=503, detail="Your session could not be verified. Please retry.") from error
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/pricing", response_class=HTMLResponse, include_in_schema=False)
 def home(request: Request) -> HTMLResponse:
-    signed_in = False
-    if request.cookies.get("auth_access") or request.headers.get("authorization", "").startswith("Bearer "):
-        try:
-            with SessionLocal() as db:
-                require_current_user(request, db)
-            signed_in = True
-        except HTTPException as error:
-            if error.status_code != 401 and not (
-                error.status_code == 503 and error.detail == "Authentication is not configured."
-            ):
-                raise
-        except SQLAlchemyError as error:
-            log_failure_event(logger, "public_page_session_check_failed", error)
-            raise HTTPException(status_code=503, detail="Your session could not be verified. Please retry.") from error
-    return _application_page(signed_in=signed_in)
+    return _application_page(signed_in=_verified_public_page_session(request))
 
 
 @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
@@ -578,12 +582,12 @@ def demo_asset_overview(request: Request) -> Response:
     case_id = request.query_params.get("demo_case_id")
     if not case_id:
         return RedirectResponse("/demo/start?source=demo1")
-    return _application_page()
+    return _application_page(signed_in=_verified_public_page_session(request))
 
 
 @app.get("/demo/start", response_class=HTMLResponse, include_in_schema=False)
 def demo_start_page(request: Request) -> Response:
-    return _application_page()
+    return _application_page(signed_in=_verified_public_page_session(request))
 
 
 @app.get(
@@ -602,7 +606,10 @@ def demo_start_page(request: Request) -> Response:
 @app.get("/onboarding/wizard", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/case/assets", response_class=HTMLResponse, include_in_schema=False)
 def onboarding_page(request: Request) -> HTMLResponse:
-    return _application_page(signed_in=getattr(request.state, "header_session_verified", False))
+    signed_in = getattr(request.state, "header_session_verified", False)
+    if request.url.path.startswith("/demo/"):
+        signed_in = _verified_public_page_session(request)
+    return _application_page(signed_in=signed_in)
 
 
 @app.get("/demo/documents", include_in_schema=False)
