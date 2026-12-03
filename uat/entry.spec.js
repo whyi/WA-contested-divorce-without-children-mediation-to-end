@@ -2805,6 +2805,21 @@ test("long case progress wraps attempt six and connects Offer Accepted across ro
   fixture.verify();
 });
 
+test("demo attempt workspace matches production attempt status and milestone styling", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`${origin}/demo/start?source=demo1`);
+  await page.locator("#wizard-finish").click();
+  await expect(page.locator("#demo-attempt-view-status")).toHaveCount(0);
+  await expect(page.locator("#demo-attempt-progress-status")).toHaveText("1st Attempt is current.");
+  const milestoneSummary = page.locator("#milestone-manager summary");
+  await expect(milestoneSummary).toHaveCSS("font-size", "14px");
+  await expect(milestoneSummary).toHaveCSS("font-weight", "750");
+  await expect(milestoneSummary).toHaveCSS("text-align", "left");
+  await expect(milestoneSummary).toHaveCSS("opacity", "1");
+  fixture.verify();
+});
+
 test("demo accepted timeline moves the green attempt highlight to each viewed snapshot", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.setViewportSize({ width: 390, height: 900 });
