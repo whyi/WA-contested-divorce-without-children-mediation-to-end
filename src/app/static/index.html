@@ -1038,7 +1038,8 @@
       .wizard-case-navigation, body:is([data-demo-page="settlement"], [data-case-workspace], [data-settlement-completion-page="true"]) .demo-case-navigation { grid-template-columns: minmax(150px, 1fr) auto minmax(0, 1fr); }
       .demo-case-navigation[hidden] { display: none; }
       #case-assets-view[hidden], #case-saved-files[hidden] { display:none; }
-      #case-assets-view { margin-top:24px; }
+      .demo-case-navigation + #case-assets-view { margin-top:0; }
+      #case-assets-view > .asset-analysis { margin-top:0; }
       .demo-case-nav-context { display: flex; min-width: 0; align-items: center; }
       .demo-case-nav-status { color:var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
       .demo-case-nav-links { display: flex; min-width: 0; align-items: stretch; justify-content: flex-end; gap: 4px; }
