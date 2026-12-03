@@ -762,8 +762,8 @@ test.describe("immediate session navigation", () => {
     await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: headerOnlyHtml }));
     await page.goto(origin);
     for (const id of accountControls) await expect(page.locator(`#${id}`)).toBeVisible();
-    await expect(page.locator("#login-entry")).toBeHidden();
-    await expect(page.locator("#account-entry")).toBeHidden();
+    await expect(page.locator("#login-entry")).toHaveCSS("display", "none");
+    await expect(page.locator("#account-entry")).toHaveCSS("display", "none");
     await expect(page.locator("body")).not.toHaveClass(/authenticated-view/);
   });
 
@@ -1023,6 +1023,27 @@ test("signed-out demo pages show Get started after session verification", async 
     await expect(page.locator("#account-entry")).toBeVisible();
     await expect(page.locator("#account-entry")).toHaveAttribute("href", "/?auth=signup");
   }
+  fixture.verify();
+});
+
+test("signed-in Your case navigation to demo keeps demo wizard content visible", async ({ page }) => {
+  const fixture = await installFixtures(page, {
+    authenticated: true,
+    hasCase: true,
+    mode: "wizard",
+  });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await expect(page.locator("#account-tools-link")).toBeVisible();
+  await expect(page.locator("#your-case-entry")).toBeVisible();
+  await expect(page.locator("#logout-button")).toBeVisible();
+
+  await page.locator("#demo1-entry").click();
+  await page.waitForURL(url => new URL(url).pathname.startsWith("/demo/"));
+  await expect(page.locator("#wizard-demo")).toBeVisible();
+  await expect(page.locator("#wizard-demo-title")).toHaveText("Information gathering demo");
+  await expect(page.locator("#account-tools-link")).toBeVisible();
+  await expect(page.locator("#your-case-entry")).toBeVisible();
+  await expect(page.locator("#logout-button")).toBeVisible();
   fixture.verify();
 });
 
