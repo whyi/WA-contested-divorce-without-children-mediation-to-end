@@ -5635,7 +5635,8 @@
           select.disabled = caseAssetEditing || caseAssetSaving;
           select.replaceChildren(new Option("No milestone selected", ""));
           for (const milestone of [...caseAssetOverview.overview.milestones].sort((a, b) => a.date.localeCompare(b.date))) {
-            const requiredMilestone = ["marriage", "petition"].includes(milestone.intake_key);
+            const requiredMilestone = ["marriage", "petition"].includes(milestone.intake_key)
+              || ["Marriage", "Petition filing", "Divorce petition filing"].includes(milestone.label);
             const item = document.createElement("li");
             item.className = "asset-milestone-item";
             const summary = document.createElement("span");
@@ -5707,21 +5708,6 @@
               });
             });
             actions.append(edit);
-            if (!["marriage", "petition"].includes(milestone.id)) {
-              const remove = document.createElement("button");
-              remove.type = "button";
-              remove.className = "asset-milestone-button danger";
-              remove.textContent = "Remove";
-              remove.disabled = settlementDemoAttemptFrozen;
-              remove.addEventListener("click", () => {
-                if (selectedAssetMilestoneId === milestone.id) selectedAssetMilestoneId = "";
-                const label = milestone.label;
-                standardMilestones.splice(standardMilestones.indexOf(milestone), 1);
-                refreshAssetMilestones();
-                assetMilestoneStatus.textContent = `${label} was removed from this preview. Nothing was sent or saved.`;
-              });
-              actions.append(remove);
-            }
             if (!requiredMilestone) {
               const remove = document.createElement("button");
               remove.type = "button";

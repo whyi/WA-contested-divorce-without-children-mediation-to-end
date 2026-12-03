@@ -2897,6 +2897,20 @@ test("demo attempt workspace matches production attempt status and milestone sty
   await expect(milestoneSummary).toHaveCSS("font-weight", "750");
   await expect(milestoneSummary).toHaveCSS("text-align", "left");
   await expect(milestoneSummary).toHaveCSS("opacity", "1");
+  await milestoneSummary.click();
+  const list = page.locator("#standard-milestone-list");
+  const marriage = list.locator("li").filter({ hasText:"Marriage" });
+  const petition = list.locator("li").filter({ hasText:"Petition filing" });
+  await expect(marriage.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(0);
+  await expect(petition.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(0);
+  await expect(list.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(2);
+  await page.locator("#custom-milestone-label").fill("Move date");
+  await page.locator("#custom-milestone-date").fill("2027-01-01");
+  await page.locator("#custom-milestone-form button[type=submit]").click();
+  const custom = page.locator("#custom-milestone-list").locator("li").filter({ hasText:"Move date" });
+  await expect(custom.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(1);
+  await expect(list.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(2);
+  await expect(page.locator("#custom-milestone-list").getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(1);
   fixture.verify();
 });
 
