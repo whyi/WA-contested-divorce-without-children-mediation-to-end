@@ -62,6 +62,8 @@ class AccountEntitlementRead(BaseModel):
     status: Literal["free", "paid"]
     plan: Literal["free", "essential", "pro"]
     attempt_limit: int
+    attempts_used: int
+    attempts_remaining: int
 
 
 class PackagePurchaseRead(BaseModel):
@@ -216,10 +218,15 @@ def read_account_entitlement(
     user: Annotated[User, Depends(require_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> AccountEntitlementRead:
+    from app.attempt_credits import account_attempt_usage_read
+
+    usage = account_attempt_usage_read(db, user)
     return AccountEntitlementRead(
         status="paid" if _has_verified_package_purchase(db, user.id) else "free",
         plan=user.attempt_plan,
         attempt_limit=account_attempt_limit(user),
+        attempts_used=int(usage["attempts_used"]),
+        attempts_remaining=int(usage["attempts_remaining"]),
     )
 
 

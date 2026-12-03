@@ -6837,6 +6837,35 @@ for (const { plan, limit, outcome } of [
   });
 }
 
+test("cross-case cumulative Essential limit shows popup when Next is pressed", async ({ page }) => {
+  const row = { key:"document:test", name:"Fictional home", kind:"asset", category:"Home equity",
+    description:"Fictional home", observed_date:"2026-01-01", acquisition_method:null,
+    ownership:"Joint", title_status:"joint", you_cents:5000, other_cents:5000, amount_cents:10000 };
+  const state = { revision:1, attempt_ordinal:2, attempt_limit:3,
+    attempts_used:3, attempts_remaining:0, sent:true, outcome:"counteroffer",
+    notes:"", document_ids:[], sent_filenames:[], downloaded_formats:[], stopped:false, completed:false,
+    selection:{ expected_revision:1, attempt_ordinal:2, start_date:"2024-01-01", end_date:"2026-01-01",
+      community_share_bps:5000, proposal_date:"2026-01-01", proposal_rows:[row] },
+    counteroffer_basis:[], counteroffer_rows:[] };
+  const fixture = await installFixtures(page, { authenticated:true, extraReads:{
+    "/api/billing/account/entitlement":{ status:"paid", plan:"essential", attempt_limit:3,
+      attempts_used:3, attempts_remaining:0 },
+    [`/cases/${caseId}/workspace`]:{ ...workspace, asset_overview:{
+      revision:1, overview:{ snapshots:[{ date:"2026-01-01", balances:[{
+        category:"Home equity", you_cents:5000, other_cents:5000,
+      }]}], document_assets:[], intake_assets:[] } },
+      attempts:[{ ordinal:2, frozen:true, profile:{ ...workspace.case } }] },
+    [`/cases/${caseId}/asset-mediation/2`]:state,
+  } });
+  await page.goto(`${origin}/case/assets?case_id=${caseId}`);
+  await page.locator("#settlement-demo-add-counteroffer-case").click();
+  await expect(page.locator("#app-dialog")).toBeVisible();
+  await expect(page.locator("#app-dialog-title")).toHaveText("Attempt limit reached");
+  await expect(page.locator("#app-dialog-description")).toContainText("3 Essential account attempts");
+  await page.locator("#app-dialog-cancel").click();
+  fixture.verify();
+});
+
 test("attempt limit account navigation protects unsaved counteroffer edits", async ({ page }) => {
   const asset = manualIntakeAssetRows()[0];
   Object.assign(asset, { amount_cents:10000, you_cents:5000, other_cents:5000,
