@@ -13,8 +13,9 @@
           window.history.scrollRestoration = "manual";
         }
         const view = new URLSearchParams(window.location.search).get("view");
-        const isPublicHeaderPage = path === "" || path === "/pricing" || path.startsWith("/demo/");
-        if (path.startsWith("/demo/")) {
+        const isDemoHeaderPage = path === "/demo" || path.startsWith("/demo/");
+        const isPublicHeaderPage = path === "" || path === "/pricing" || isDemoHeaderPage;
+        if (isDemoHeaderPage) {
           document.documentElement.dataset.demoHeader = "true";
         }
         const canReuseSignedOutHeader = isPublicHeaderPage;
@@ -2203,7 +2204,7 @@
         (() => {
           const currentRoute = (url) => {
             if (url.pathname === "/pricing") return "pricing";
-            if (url.pathname.startsWith("/demo/")) {
+            if (url.pathname === "/demo" || url.pathname.startsWith("/demo/")) {
               const source = url.searchParams.get("source");
               return source === "demo2" ? "demo:demo2" : source === "demo1" ? "demo:demo1" : null;
             }
@@ -2379,19 +2380,22 @@
             <div class="visual-glow" aria-hidden="true"></div>
             <section class="homepage-carousel" id="homepage-workflow-carousel" role="region" aria-roledescription="carousel" aria-label="Fictional mediation workflow screenshots">
               <div class="homepage-carousel-stage">
-                <img class="homepage-product-screenshot" id="homepage-product-screenshot" src="/homepage-preview/attempt-1.png" width="1440" height="1100"
-                  alt="Fictional attempt 1: the case workspace and asset comparison." fetchpriority="high">
+                <img class="homepage-product-screenshot" id="homepage-product-screenshot" src="/homepage-preview/information-gathering-light.png" width="1440" height="1100"
+                  alt="Fictional information gathering: guided case preparation and relationship details." fetchpriority="high">
               </div>
               <div class="homepage-carousel-details">
-                <p class="homepage-carousel-caption" id="homepage-carousel-caption" aria-live="polite">Attempt 1 — review the case workspace and asset comparison.</p>
+                <p class="homepage-carousel-caption" id="homepage-carousel-caption" aria-live="polite">Information gathering — collect relationship details and prepare the case overview.</p>
                 <div class="homepage-carousel-controls" aria-label="Workflow slideshow controls">
                   <button type="button" id="homepage-carousel-previous" aria-label="Previous screenshot">Previous</button>
                   <div class="homepage-carousel-pagination" role="group" aria-label="Choose a workflow screenshot">
-                    <button type="button" data-homepage-slide="0" aria-label="Show slide 1: Attempt 1" aria-current="true"><span aria-hidden="true"></span></button>
-                    <button type="button" data-homepage-slide="1" aria-label="Show slide 2: Counteroffer" aria-current="false"><span aria-hidden="true"></span></button>
-                    <button type="button" data-homepage-slide="2" aria-label="Show slide 3: Attempt 2" aria-current="false"><span aria-hidden="true"></span></button>
-                    <button type="button" data-homepage-slide="3" aria-label="Show slide 4: Accepted response" aria-current="false"><span aria-hidden="true"></span></button>
-                    <button type="button" data-homepage-slide="4" aria-label="Show slide 5: Offer accepted" aria-current="false"><span aria-hidden="true"></span></button>
+                    <button type="button" data-homepage-slide="0" aria-label="Show slide 1: Information gathering" aria-current="true"><span aria-hidden="true"></span></button>
+                    <button type="button" data-homepage-slide="1" aria-label="Show slide 2: Attempt 1" aria-current="false"><span aria-hidden="true"></span></button>
+                    <button type="button" data-homepage-slide="2" aria-label="Show slide 3: Counteroffer" aria-current="false"><span aria-hidden="true"></span></button>
+                    <button type="button" data-homepage-slide="3" aria-label="Show slide 4: Word draft preview" aria-current="false"><span aria-hidden="true"></span></button>
+                    <button type="button" data-homepage-slide="4" aria-label="Show slide 5: Excel schedule preview" aria-current="false"><span aria-hidden="true"></span></button>
+                    <button type="button" data-homepage-slide="5" aria-label="Show slide 6: Attempt 2" aria-current="false"><span aria-hidden="true"></span></button>
+                    <button type="button" data-homepage-slide="6" aria-label="Show slide 7: Accepted response" aria-current="false"><span aria-hidden="true"></span></button>
+                    <button type="button" data-homepage-slide="7" aria-label="Show slide 8: Offer accepted" aria-current="false"><span aria-hidden="true"></span></button>
                   </div>
                   <button type="button" id="homepage-carousel-next" aria-label="Next screenshot">Next</button>
                   <button type="button" id="homepage-carousel-toggle" aria-label="Pause slideshow">Pause</button>
@@ -7239,27 +7243,42 @@
           const slideButtons = [...document.querySelectorAll("[data-homepage-slide]")];
           const slides = [
             {
-              src: "/homepage-preview/attempt-1.png",
+              name: "information-gathering",
+              alt: "Fictional information gathering: guided case preparation and relationship details.",
+              caption: "Information gathering — collect relationship details and prepare the case overview.",
+            },
+            {
+              name: "attempt-1",
               alt: "Fictional attempt 1: the case workspace and asset comparison.",
               caption: "Attempt 1 — review the case workspace and asset comparison.",
             },
             {
-              src: "/homepage-preview/counteroffer.png",
+              name: "counteroffer",
               alt: "Fictional counteroffer with notes entered manually.",
               caption: "Counteroffer — record the other party's response and prepare the next attempt.",
             },
             {
-              src: "/homepage-preview/attempt-2.png",
+              name: "word-preview",
+              alt: "Fictional CR 2A-style Word draft preview showing the unsigned proposed agreement.",
+              caption: "Word draft — review the CR 2A-style proposal content before sharing.",
+            },
+            {
+              name: "excel-preview",
+              alt: "Fictional property schedule Excel preview showing asset, debt, and timeline data.",
+              caption: "Excel schedule — review itemized property, debt, and net-asset values.",
+            },
+            {
+              name: "attempt-2",
               alt: "Fictional attempt 2: the next proposal workspace and asset comparison.",
               caption: "Attempt 2 — continue refining the proposal after a counteroffer.",
             },
             {
-              src: "/homepage-preview/accepted-choice.png",
+              name: "accepted-choice",
               alt: "Fictional fourth attempt with Offer accepted selected.",
               caption: "Accepted response — record the response received from the other party.",
             },
             {
-              src: "/homepage-preview/offer-accepted.png",
+              name: "offer-accepted",
               alt: "Fictional offer accepted screen with the completed workflow.",
               caption: "Offer accepted — review the completion screen and next steps.",
             },
@@ -7276,8 +7295,9 @@
             const showSlide = (index, announce = true) => {
               currentSlide = (index + slides.length) % slides.length;
               const slide = slides[currentSlide];
+              const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
               if (!reducedMotion) image.classList.add("is-changing");
-              image.src = slide.src;
+              image.src = `/homepage-preview/${slide.name}-${theme}.png`;
               image.alt = slide.alt;
               caption.textContent = slide.caption;
               caption.setAttribute("aria-live", announce ? "polite" : "off");
@@ -7288,6 +7308,12 @@
                 window.requestAnimationFrame(() => image.classList.remove("is-changing"));
               }
             };
+            showSlide(0, false);
+            const themeObserver = new MutationObserver(() => showSlide(currentSlide, false));
+            themeObserver.observe(document.documentElement, {
+              attributes: true,
+              attributeFilter: ["data-theme"],
+            });
 
             previousButton.addEventListener("click", () => showSlide(currentSlide - 1));
             nextButton.addEventListener("click", () => showSlide(currentSlide + 1));

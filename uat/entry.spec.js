@@ -4,10 +4,21 @@ import { test, expect } from "@playwright/test";
 const origin = "https://casework-regression.invalid";
 const html = readFileSync(new URL("../src/app/static/index.html", import.meta.url), "utf8");
 const caseId = "00000000-0000-4000-8000-000000000071";
+const homepageImageNames = [
+  "information-gathering",
+  "attempt-1",
+  "counteroffer",
+  "word-preview",
+  "excel-preview",
+  "attempt-2",
+  "accepted-choice",
+  "offer-accepted",
+];
 const homepageImages = new Map(
-  ["attempt-1", "counteroffer", "attempt-2", "accepted-choice", "offer-accepted"].map(name => [
-    `/homepage-preview/${name}.png`,
-    readFileSync(new URL(`../src/app/static/homepage-preview-${name}.png`, import.meta.url)),
+  homepageImageNames.flatMap(name => [
+    [`/homepage-preview/${name}.png`, readFileSync(new URL(`../src/app/static/homepage-preview-${name}.png`, import.meta.url))],
+    [`/homepage-preview/${name}-light.png`, readFileSync(new URL(`../src/app/static/homepage-preview-${name}-light.png`, import.meta.url))],
+    [`/homepage-preview/${name}-dark.png`, readFileSync(new URL(`../src/app/static/homepage-preview-${name}-dark.png`, import.meta.url))],
   ]),
 );
 const closedAt = "2026-10-25T18:30:00Z";
@@ -353,15 +364,22 @@ test("homepage carousel supports direct navigation and pauses for reduced motion
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.clock.install();
   await page.goto(origin);
+  await page.getByRole("combobox", { name: "Theme" }).selectOption({ label: "Light" });
   const image = page.locator("#homepage-product-screenshot");
-  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-1.png");
+  await expect(image).toHaveAttribute("src", "/homepage-preview/information-gathering-light.png");
   await expect(page.getByRole("button", { name: "Play slideshow" })).toBeVisible();
   await page.clock.fastForward(13000);
-  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-1.png");
-  await page.getByRole("button", { name: "Show slide 4: Accepted response" }).click();
-  await expect(image).toHaveAttribute("src", "/homepage-preview/accepted-choice.png");
+  await expect(image).toHaveAttribute("src", "/homepage-preview/information-gathering-light.png");
+  await page.getByRole("button", { name: "Show slide 4: Word draft preview" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/word-preview-light.png");
   await page.getByRole("button", { name: "Previous screenshot" }).click();
-  await expect(image).toHaveAttribute("src", "/homepage-preview/attempt-2.png");
+  await expect(image).toHaveAttribute("src", "/homepage-preview/counteroffer-light.png");
+  await page.getByRole("button", { name: "Show slide 5: Excel schedule preview" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/excel-preview-light.png");
+  await page.getByRole("combobox", { name: "Theme" }).selectOption({ label: "Dark" });
+  await expect(image).toHaveAttribute("src", "/homepage-preview/excel-preview-dark.png");
+  await page.getByRole("button", { name: "Show slide 8: Offer accepted" }).click();
+  await expect(image).toHaveAttribute("src", "/homepage-preview/offer-accepted-dark.png");
   fixture.verify();
 });
 
@@ -1318,8 +1336,20 @@ test("Get started stays hidden until a public-page session check confirms sign-o
 
 test("signed-out demo pages show Get started after session verification", async ({ page }) => {
   const fixture = await installFixtures(page);
-  for (const path of ["/demo/start?source=demo1", "/demo/start?source=demo2"]) {
+  for (const path of [
+    "/demo/start?source=demo1",
+    "/demo/start?source=demo2",
+    "/demo/wizard?source=demo1&demo_case_id=demo-regression",
+    "/demo?source=demo1&demo_case_id=demo-regression&attempt=1",
+    "/demo/settlement-completion?source=demo1&demo_case_id=demo-regression",
+    "/demo/rejection-completion?source=demo1&demo_case_id=demo-regression",
+  ]) {
     await page.goto(`${origin}${path}`);
+    await expect(page.locator("#account-entry")).toBeVisible();
+    await expect(page.locator("#account-entry")).toHaveAttribute("href", "/?auth=signup");
+    await expect(page.locator("#login-entry")).toBeVisible();
+    await expect(page.locator("#pricing-entry")).toBeVisible();
+    await expect(page.locator("#demo1-entry")).toBeVisible();
   }
   fixture.verify();
 });
@@ -1347,8 +1377,20 @@ test("signed-in Your case navigation to demo keeps demo wizard content visible",
 
 test("signed-in demo pages keep Get started hidden", async ({ page }) => {
   const fixture = await installFixtures(page, { authenticated: true });
-  await page.goto(`${origin}/demo/start?source=demo1`);
-  await expectGetStartedHidden(page);
+  for (const path of [
+    "/demo/start?source=demo1",
+    "/demo/wizard?source=demo1&demo_case_id=demo-regression",
+    "/demo?source=demo1&demo_case_id=demo-regression&attempt=1",
+    "/demo/settlement-completion?source=demo1&demo_case_id=demo-regression",
+    "/demo/rejection-completion?source=demo1&demo_case_id=demo-regression",
+  ]) {
+    await page.goto(`${origin}${path}`);
+    await expectGetStartedHidden(page);
+    await expect(page.locator("#login-entry")).toBeHidden();
+    await expect(page.locator("#account-tools-link")).toBeVisible();
+    await expect(page.locator("#your-case-entry")).toBeVisible();
+    await expect(page.locator("#logout-button")).toBeVisible();
+  }
   fixture.verify();
 });
 
