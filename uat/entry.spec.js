@@ -5320,6 +5320,21 @@ for (const width of [1280, 768, 390]) {
       - (attempt.y - attemptTopbar.y - attemptTopbar.height))).toBeLessThanOrEqual(1);
     expect(Math.abs(wizardDividerGap - attemptDividerGap)).toBeLessThanOrEqual(1);
     expect(Math.abs(wizardNavigationHeight - attemptNavigationHeight)).toBeLessThanOrEqual(1);
+    const attemptPreparationGap = await page.evaluate(() => {
+      const preparation = document.querySelector("#preparation-view");
+      const assets = document.querySelector("#case-assets-view");
+      const analysis = assets?.querySelector(":scope > .asset-analysis");
+      return {
+        preparationPaddingTop: getComputedStyle(preparation).paddingTop,
+        assetsMarginTop: getComputedStyle(assets).marginTop,
+        analysisMarginTop: getComputedStyle(analysis).marginTop,
+      };
+    });
+    expect(attemptPreparationGap).toEqual({
+      preparationPaddingTop: "0px",
+      assetsMarginTop: "0px",
+      analysisMarginTop: "0px",
+    });
     const attemptPadding = await page.locator("#account-dashboard > .dashboard-panel").evaluate(() => {
       const style = getComputedStyle(document.querySelector("#account-dashboard > .dashboard-panel"));
       return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft];
