@@ -464,6 +464,33 @@ test("top navigation controls change color on hover without changing the pointer
   fixture.verify();
 });
 
+test("attempt navigation highlights only the circle on hover", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.goto(`${origin}/demo/start?source=demo1`);
+  await page.locator("#wizard-finish").click();
+
+  const attemptButton = page.locator("#demo-attempt-progress-list button").first();
+  const circle = attemptButton.locator(".demo-attempt-circle");
+  await expect(attemptButton).toBeEnabled();
+  await expect(attemptButton).toBeVisible();
+
+  const before = await circle.evaluate(element => {
+    const style = getComputedStyle(element);
+    return { background: style.backgroundColor, border: style.borderColor };
+  });
+  await attemptButton.hover();
+  await page.waitForTimeout(220);
+  const after = await circle.evaluate(element => {
+    const style = getComputedStyle(element);
+    return { background: style.backgroundColor, border: style.borderColor };
+  });
+
+  await expect(attemptButton).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  expect(after.background).not.toBe(before.background);
+  expect(after.border).not.toBe(before.border);
+  fixture.verify();
+});
+
 test("public landing contains only supported sections and working local links", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.goto(origin);
@@ -2898,6 +2925,20 @@ test("demo attempt workspace matches production attempt status and milestone sty
   await expect(milestoneSummary).toHaveCSS("font-weight", "750");
   await expect(milestoneSummary).toHaveCSS("text-align", "left");
   await expect(milestoneSummary).toHaveCSS("opacity", "1");
+  await milestoneSummary.click();
+  const list = page.locator("#standard-milestone-list");
+  const marriage = list.locator("li").filter({ hasText:"Marriage" });
+  const petition = list.locator("li").filter({ hasText:"Petition filing" });
+  await expect(marriage.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(0);
+  await expect(petition.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(0);
+  await expect(list.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(2);
+  await page.locator("#custom-milestone-label").fill("Move date");
+  await page.locator("#custom-milestone-date").fill("2027-01-01");
+  await page.locator("#custom-milestone-form button[type=submit]").click();
+  const custom = page.locator("#custom-milestone-list").locator("li").filter({ hasText:"Move date" });
+  await expect(custom.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(1);
+  await expect(list.getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(2);
+  await expect(page.locator("#custom-milestone-list").getByRole("button", { name:"Remove", exact:true, includeHidden:true })).toHaveCount(1);
   fixture.verify();
 });
 

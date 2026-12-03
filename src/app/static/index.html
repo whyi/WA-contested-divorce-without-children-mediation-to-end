@@ -1348,6 +1348,8 @@
       .demo-attempt-progress button { display:grid; justify-items:center; gap:6px; min-width:74px; padding:0; border:0; background:transparent; color:var(--text-primary); font:inherit; cursor:pointer; }
       .demo-attempt-progress button:disabled { cursor:default; opacity:1; }
       .demo-attempt-circle { display:grid; width:38px; height:38px; place-items:center; border:2px solid var(--border-color); border-radius:50%; background:var(--surface-background); }
+      .demo-attempt-progress button:not(:disabled):hover { background:transparent !important; border:0 !important; color:var(--text-primary) !important; }
+      .demo-attempt-progress button:not(:disabled):hover .demo-attempt-circle { border-color:var(--green); background:var(--green); color:var(--surface-background); }
       .demo-attempt-progress [data-state="past"] .demo-attempt-circle { background:var(--muted); color:var(--surface-background); }
       .demo-attempt-progress [data-state="current"] .demo-attempt-circle { background:var(--green); border-color:var(--green); color:var(--surface-background); }
       .demo-attempt-progress [aria-current="step"] .demo-attempt-circle { outline:3px solid var(--text-primary); outline-offset:3px; }
@@ -5633,7 +5635,8 @@
           select.disabled = caseAssetEditing || caseAssetSaving;
           select.replaceChildren(new Option("No milestone selected", ""));
           for (const milestone of [...caseAssetOverview.overview.milestones].sort((a, b) => a.date.localeCompare(b.date))) {
-            const requiredMilestone = ["marriage", "petition"].includes(milestone.intake_key);
+            const requiredMilestone = ["marriage", "petition"].includes(milestone.intake_key)
+              || ["Marriage", "Petition filing", "Divorce petition filing"].includes(milestone.label);
             const item = document.createElement("li");
             item.className = "asset-milestone-item";
             const summary = document.createElement("span");
@@ -5705,21 +5708,6 @@
               });
             });
             actions.append(edit);
-            if (!["marriage", "petition"].includes(milestone.id)) {
-              const remove = document.createElement("button");
-              remove.type = "button";
-              remove.className = "asset-milestone-button danger";
-              remove.textContent = "Remove";
-              remove.disabled = settlementDemoAttemptFrozen;
-              remove.addEventListener("click", () => {
-                if (selectedAssetMilestoneId === milestone.id) selectedAssetMilestoneId = "";
-                const label = milestone.label;
-                standardMilestones.splice(standardMilestones.indexOf(milestone), 1);
-                refreshAssetMilestones();
-                assetMilestoneStatus.textContent = `${label} was removed from this preview. Nothing was sent or saved.`;
-              });
-              actions.append(remove);
-            }
             if (!requiredMilestone) {
               const remove = document.createElement("button");
               remove.type = "button";
