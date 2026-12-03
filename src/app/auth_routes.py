@@ -118,6 +118,17 @@ class AccountProfileRead(BaseModel):
     attempts_remaining: int
 
 
+class AccountNamesUpdate(BaseModel):
+    first_name: str = Field(min_length=1, max_length=100)
+    last_name: str = Field(min_length=1, max_length=100)
+
+
+class AccountPasswordUpdate(BaseModel):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=1, max_length=1024)
+    confirm_password: str = Field(min_length=1, max_length=1024)
+
+
 class PasswordResetRequest(BaseModel):
     token: str = Field(min_length=20, max_length=256)
     password: str = Field(min_length=1, max_length=1024)
@@ -502,6 +513,49 @@ def read_account_profile(
         attempt_limit=int(usage["attempt_limit"]),
         attempts_remaining=int(usage["attempts_remaining"]),
     )
+
+
+@router.patch("/account/names", response_model=AccountProfileRead)
+def update_account_names(
+    payload: AccountNamesUpdate,
+    response: Response,
+    user: Annotated[User, Depends(require_current_user)],
+    db: DbSession,
+) -> AccountProfileRead:
+    first_name, last_name = payload.first_name.strip(), payload.last_name.strip()
+    if not first_name or not last_name:
+        raise HTTPException(status_code=422, detail="Enter your first and last name.")
+    user.first_name, user.last_name = first_name, last_name
+    _audit(db, "account_names_update", "success", user.id)
+    db.commit()
+    return read_account_profile(response, user, db)
+
+
+@router.post("/account/password")
+def update_account_password(
+    payload: AccountPasswordUpdate,
+    request: Request,
+    user: Annotated[User, Depends(require_current_user)],
+    db: DbSession,
+) -> dict[str, str]:
+    if user.password_hash is None or not verify_password(user.password_hash, payload.current_password):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if payload.new_password != payload.confirm_password:
+        raise HTTPException(status_code=422, detail="The new passwords do not match.")
+    try:
+        validate_password(payload.new_password)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    now = datetime.now(UTC)
+    user.password_hash = hash_password(payload.new_password)
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=now, revoke_reason="account_password_update")
+    )
+    _audit(db, "account_password_update", "success", user.id)
+    db.commit()
+    return {"message": "Password updated. Sign in again."}
 
 
 def _login_email(value: str) -> str:
