@@ -1,6 +1,6 @@
 import importlib.util
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -172,6 +172,38 @@ class WizardIntakeDatabaseFixture(unittest.TestCase):
 
 
 class WizardIntakeRouteTests(WizardIntakeDatabaseFixture):
+    def test_read_prefills_empty_draft_for_preview_test_account(self) -> None:
+        self.user.email = "pro-preview@example.com"
+        self.case.wizard_intake_json = {}
+        self.case.wizard_intake_revision = 0
+        self.db.commit()
+        settings = Mock(
+            database_url="postgresql+psycopg://postgres:postgres@db:5432/casepreview",
+            auth_public_base_url="https://192.168.1.17:8002",
+        )
+        with patch("app.wizard_intake.get_settings", return_value=settings):
+            result = read_wizard_intake(self.case.id, Response(), self.user, self.db)
+
+        self.assertEqual(result.revision, 1)
+        self.assertEqual(result.draft.role, "petitioner")
+        self.assertEqual(len(result.draft.finances), 5)
+
+    def test_read_recovers_role_only_preview_draft_from_prefill(self) -> None:
+        self.user.email = "essential-preview@example.com"
+        self.case.wizard_intake_json = {"role": "petitioner", "dates": {}, "finances": []}
+        self.case.wizard_intake_revision = 1
+        self.db.commit()
+        settings = Mock(
+            database_url="postgresql+psycopg://postgres:postgres@db:5432/casepreview",
+            auth_public_base_url="https://192.168.1.17:8002",
+        )
+        with patch("app.wizard_intake.get_settings", return_value=settings):
+            result = read_wizard_intake(self.case.id, Response(), self.user, self.db)
+
+        self.assertEqual(result.revision, 2)
+        self.assertEqual(result.draft.dates.marriage.date, date(2023, 9, 1))
+        self.assertEqual(len(result.draft.finances), 5)
+
     def test_comparison_dates_survive_intake_amount_change(self) -> None:
         from datetime import date
         from decimal import Decimal

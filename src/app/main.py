@@ -75,7 +75,7 @@ from app.offer_response import router as offer_response_router
 from app.review import router as review_router
 from app.settlement_routes import _require_real_case_exports, demo_export_router, router as settlement_router
 from app.wizard_attempt import router as wizard_attempt_router
-from app.wizard_intake import WizardIntakeDraft, router as wizard_intake_router
+from app.wizard_intake import WizardIntakeDraft, router as wizard_intake_router, test_account_prefill_draft
 from app.services import get_case_or_none, get_document_or_none
 from app.storage import ObjectStorage
 from app.uat_fixtures import track_owner_beta_fixture_case
@@ -793,12 +793,20 @@ def create_case(payload: CaseCreate, request: Request, db: DbSession) -> Case:
         case_metadata[EXISTING_OFFER_METADATA_KEY] = build_offer_record(
             payload.existing_offer.exists, payload.existing_offer.notes, []
         )
+    prefill = test_account_prefill_draft(
+        db,
+        user_id,
+        settings.database_url,
+        settings.auth_public_base_url,
+    )
     case = Case(
         status=payload.status,
         metadata_json=case_metadata,
         asset_liability_inventory=payload.asset_liability_inventory,
         relationship_milestones=payload.relationship_milestones.model_dump(mode="json"),
         property_assets=[asset.model_dump(mode="json") for asset in payload.property_assets],
+        wizard_intake_json=prefill or {},
+        wizard_intake_revision=1 if prefill else 0,
     )
     db.add(case)
     db.flush()

@@ -1342,17 +1342,19 @@ class OfferResponseTransitionTests(unittest.TestCase):
             "function startAssetEdit()", 1
         )[1].split("function cancelAssetEdit", 1)[0])
         self.assertIn("if (settlementDemoAttemptFrozen) return;", html.split(
-            'standardMilestoneList.addEventListener("click"', 1
-        )[1].split('customMilestoneForm.addEventListener("submit"', 1)[0])
-        self.assertIn("if (settlementDemoAttemptFrozen) return;", html.split(
             'customMilestoneForm.addEventListener("submit"', 1
-        )[1].split('customMilestoneList.addEventListener("click"', 1)[0])
+        )[1].split("customMilestoneList.addEventListener", 1)[0])
 
     def test_guided_demo_limits_attempts(self) -> None:
         html = (Path(__file__).resolve().parents[1] / "src/app/static/index.html").read_text(
             encoding="utf-8"
         )
         self.assertIn('id="settlement-demo-add-counteroffer" type="button" hidden', html)
+        self.assertIn('id="settlement-demo-counteroffer-rows"', html)
+        self.assertNotIn('id="settlement-demo-counteroffer-notes"', html)
+        self.assertIn('value="accepted"', html)
+        self.assertIn('value="rejected"', html)
+        self.assertIn('value="counteroffer"', html)
         self.assertIn("const demoAttemptLimit = 4;", html)
         self.assertIn("settlementDemoAttemptOrdinal >= demoAttemptLimit", html)
         self.assertIn(

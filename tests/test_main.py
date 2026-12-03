@@ -243,6 +243,65 @@ class MainWorkflowTests(unittest.TestCase):
             self.assertEqual(case.metadata_json["workflow_mode"], "wizard")
             self.assertEqual(case.metadata_json["retained"], "saved metadata")
 
+    def test_test_accounts_create_cases_prefilled_with_demo_intake(self) -> None:
+        for email in (
+            "local-test@example.com",
+            "essential-test@localhost.invalid",
+            "essential-preview@example.com",
+            "pro-preview@example.com",
+            "preview@example.com",
+        ):
+            with self.subTest(email=email):
+                db = Mock()
+                db.get.return_value = SimpleNamespace(status="active", email=email)
+                db.scalars.return_value.all.return_value = []
+                db.scalar.return_value = 0
+                request = SimpleNamespace(state=SimpleNamespace(user_id=uuid4()))
+                test_settings = Settings(
+                    _env_file=None,
+                    database_url="postgresql+psycopg://postgres:postgres@local-test-db:5432/mediation",
+                )
+                with patch("app.main.settings", test_settings), patch("app.main.require_active_case_slot"):
+                    case = create_case(CaseCreate(workflow_mode="wizard"), request, db)
+
+                self.assertEqual(case.wizard_intake_revision, 1)
+                self.assertEqual(case.wizard_intake_json["role"], "petitioner")
+                self.assertEqual(case.wizard_intake_json["dates"]["marriage"]["date"], "2023-09-01")
+                self.assertEqual(len(case.wizard_intake_json["finances"]), 5)
+
+    def test_prefill_is_not_applied_outside_the_isolated_test_database(self) -> None:
+        db = Mock()
+        db.get.return_value = SimpleNamespace(status="active", email="local-test@example.com")
+        db.scalars.return_value.all.return_value = []
+        db.scalar.return_value = 0
+        request = SimpleNamespace(state=SimpleNamespace(user_id=uuid4()))
+        production_settings = Settings(
+            _env_file=None,
+            database_url="postgresql+psycopg://postgres:postgres@db:5432/mediation",
+        )
+        with patch("app.main.settings", production_settings), patch("app.main.require_active_case_slot"):
+            case = create_case(CaseCreate(workflow_mode="wizard"), request, db)
+
+        self.assertEqual(case.wizard_intake_json, {})
+        self.assertEqual(case.wizard_intake_revision, 0)
+
+    def test_preview_account_gets_prefill_in_the_preview_origin(self) -> None:
+        db = Mock()
+        db.get.return_value = SimpleNamespace(status="active", email="essential-preview@example.com")
+        db.scalars.return_value.all.return_value = []
+        db.scalar.return_value = 0
+        request = SimpleNamespace(state=SimpleNamespace(user_id=uuid4()))
+        preview_settings = Settings(
+            _env_file=None,
+            database_url="postgresql+psycopg://postgres:postgres@db:5432/casepreview",
+            auth_public_base_url="https://192.168.1.17:8002",
+        )
+        with patch("app.main.settings", preview_settings), patch("app.main.require_active_case_slot"):
+            case = create_case(CaseCreate(workflow_mode="wizard"), request, db)
+
+        self.assertEqual(case.wizard_intake_revision, 1)
+        self.assertEqual(len(case.wizard_intake_json["finances"]), 5)
+
     def test_oauth_callback_access_logs_redact_query_credentials(self) -> None:
         import logging
 
@@ -711,7 +770,7 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertNotIn('id="standard-milestone-editor"', page)
         self.assertIn('id="custom-milestone-list"', page)
         self.assertIn('id="asset-milestone-selector"', page)
-        self.assertIn('dateInput.setAttribute("aria-label", `${milestone.label} date`)', page)
+        self.assertIn('date.setAttribute("aria-label", "Milestone date")', page)
         self.assertIn('id="asset-chart-milestones" aria-label="Relationship milestone markers"', page)
         self.assertIn('id="asset-milestone-status" role="status" aria-live="polite"', page)
         self.assertNotIn('id="asset-milestone-index"', page)
@@ -723,12 +782,13 @@ class MainWorkflowTests(unittest.TestCase):
         self.assertIn('id: "separation", label: "Separation", date: ""', page)
         self.assertIn("option.disabled = !milestone.custom;", page)
         self.assertIn('textContent = `${milestone.label} — N/A`', page)
-        self.assertIn("milestone.overrideDate = date;", page)
+        self.assertIn("milestone.overrideDate = date.value;", page)
         self.assertIn('window.addEventListener("casework:milestones-extracted"', page)
         self.assertIn("applyExtractedMilestoneDates(event.detail)", page)
         self.assertIn('milestone.source = "extracted";', page)
         self.assertIn("document-analyzed milestone date(s) added for review", page)
-        self.assertIn('confirm.dataset.action = "confirm-delete"', page)
+        self.assertIn('edit.textContent = "Edit"', page)
+        self.assertIn('remove.textContent = "Remove"', page)
         self.assertIn("isValidMilestoneDate(date)", page)
         self.assertIn("This date is outside the annual sample range", page)
         self.assertIn("selectAssetMilestone(marker.dataset.milestoneId)", page)

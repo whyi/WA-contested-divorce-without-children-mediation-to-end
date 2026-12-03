@@ -7,7 +7,9 @@ from app.auth import hash_password, verify_password
 from app.config import Settings
 from app.models import User
 from deploy.local.seed_test_account import (
+    ESSENTIAL_PREVIEW_EMAIL,
     TEST_EMAIL,
+    ensure_essential_preview_account,
     ensure_test_account,
     validate_local_environment,
 )
@@ -66,4 +68,16 @@ class LocalTestAccountTests(unittest.TestCase):
         db.add.assert_not_called()
         with self.assertRaisesRegex(ValueError, "not modified"):
             ensure_test_account(db, "another-fictional-test-password")
+        self.assertTrue(verify_password(user.password_hash, password))
+
+    def test_essential_preview_account_is_seeded_with_its_own_case_and_credits(self) -> None:
+        db = MagicMock(spec=Session)
+        db.scalar.return_value = None
+        password = "fictional-test-password-not-a-real-secret"
+        ensure_essential_preview_account(db, password)
+        user = db.add.call_args_list[0].args[0]
+        self.assertEqual(user.email, ESSENTIAL_PREVIEW_EMAIL)
+        self.assertEqual((user.first_name, user.last_name), ("Essential", "Preview"))
+        self.assertEqual(user.status, "active")
+        self.assertNotEqual(user.password_hash, password)
         self.assertTrue(verify_password(user.password_hash, password))

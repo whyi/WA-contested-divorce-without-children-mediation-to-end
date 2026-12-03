@@ -4,6 +4,7 @@ from datetime import date as Date
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal, TypeVar
+from urllib.parse import urlparse
 from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -17,6 +18,7 @@ from app.auth_routes import require_current_user
 from app.asset_overview import sync_case_milestones
 from app.case_access import resolve_case_access
 from app.case_lifecycle import lifecycle_write_allowed
+from app.config import get_settings
 from app.database import get_db
 from app.deletion import require_scope_active
 from app.documents import DocumentExtractionError, extract_document_pages
@@ -174,6 +176,97 @@ class WizardIntakeDraft(BaseModel):
         return self
 
 
+TEST_ACCOUNT_PREFILL_EMAILS = frozenset({
+    "local-test@example.com",
+    "essential-test@localhost.invalid",
+    "essential-preview@example.com",
+    "pro-preview@example.com",
+    "preview@example.com",
+})
+
+
+def test_account_prefill_draft(
+    db: Session,
+    user_id: UUID,
+    database_url: str,
+    auth_public_base_url: str,
+) -> dict | None:
+    database_host = urlparse(database_url).hostname
+    preview_origin = urlparse(auth_public_base_url).netloc
+    if database_host != "local-test-db" and preview_origin != "192.168.1.17:8002":
+        return None
+    user = db.get(User, user_id)
+    if user is None or str(getattr(user, "email", "")).strip().casefold() not in TEST_ACCOUNT_PREFILL_EMAILS:
+        return None
+    return WizardIntakeDraft(
+        active_section="dates",
+        role="petitioner",
+        dates=WizardIntakeDates(
+            cohabitation=WizardIntakeDate(date=Date(2020, 9, 1)),
+            marriage=WizardIntakeDate(date=Date(2023, 9, 1)),
+            separation=WizardIntakeDate(date=Date(2026, 4, 1)),
+            petition=WizardIntakeDate(date=Date(2026, 10, 1)),
+        ),
+        finances=[
+            WizardFinanceEntry(
+                id="demo-home-equity",
+                kind="asset",
+                category="Home equity",
+                description="Fictional home equity",
+                acquired_date=Date(2024, 2, 1),
+                acquisition_method="purchase",
+                amount=Decimal("350000"),
+                owners="Joint",
+                holding="joint",
+            ),
+            WizardFinanceEntry(
+                id="demo-retirement",
+                kind="asset",
+                category="Retirement accounts",
+                description="Sam's retirement account",
+                acquired_date=Date(2017, 6, 1),
+                acquisition_method="purchase",
+                amount=Decimal("220000"),
+                owners="Petitioner",
+                holding="individual",
+            ),
+            WizardFinanceEntry(
+                id="demo-savings",
+                kind="asset",
+                category="Cash and savings",
+                description="Fictional joint savings",
+                acquired_date=Date(2020, 10, 1),
+                acquisition_method="purchase",
+                amount=Decimal("75000"),
+                owners="Joint",
+                holding="joint",
+            ),
+            WizardFinanceEntry(
+                id="demo-vehicle",
+                kind="asset",
+                category="Vehicles",
+                description="Alex's car",
+                acquired_date=Date(2019, 3, 1),
+                acquisition_method="purchase",
+                amount=Decimal("30000"),
+                owners="Respondent",
+                holding="individual",
+            ),
+            WizardFinanceEntry(
+                id="demo-debt",
+                kind="debt",
+                category="Debt",
+                description="Fictional outstanding debt",
+                acquired_date=Date(2024, 5, 1),
+                acquisition_method="purchase",
+                amount=Decimal("45000"),
+                owners="Joint",
+                holding="joint",
+            ),
+        ],
+    ).model_dump(mode="json")
+
+
 class WizardIntakeUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -319,6 +412,35 @@ def read_wizard_intake(
     response.headers["Cache-Control"] = "no-store"
     try:
         case = _authorize_case(db, user, case_id, write=False)
+        stored = case.wizard_intake_json or {}
+        saved_draft = WizardIntakeDraft.model_validate(stored)
+        has_saved_values = (
+            saved_draft.role == "respondent"
+            or any(
+                date_entry.date is not None or date_entry.unknown
+                for date_entry in (
+                    saved_draft.dates.cohabitation,
+                    saved_draft.dates.marriage,
+                    saved_draft.dates.separation,
+                    saved_draft.dates.petition,
+                )
+            )
+            or bool(saved_draft.finances)
+            or bool(saved_draft.issues)
+            or bool(saved_draft.agreements)
+        )
+        if not has_saved_values:
+            settings = get_settings()
+            prefill = test_account_prefill_draft(
+                db,
+                user.id,
+                settings.database_url,
+                settings.auth_public_base_url,
+            )
+            if prefill is not None:
+                case.wizard_intake_json = prefill
+                case.wizard_intake_revision = (case.wizard_intake_revision or 0) + 1
+                db.commit()
         return _read(case)
     except HTTPException:
         raise
