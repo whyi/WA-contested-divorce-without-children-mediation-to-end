@@ -484,24 +484,30 @@ class SettlementExportRouteTests(unittest.TestCase):
         self.assertIn("fictional-demo-cr2a-proposal.docx", docx.headers["content-disposition"])
         demo_document = Document(docx.path)
         table_text = "\n".join(cell.text for row in demo_document.tables[0].rows for cell in row.cells)
-        self.assertIn("Sam Taylor (fictional)", table_text)
-        self.assertIn("Alex Taylor (fictional)", table_text)
+        document_text = "\n".join(paragraph.text for paragraph in demo_document.paragraphs)
+        self.assertIn("[Proposing party name]", document_text)
+        self.assertIn("[Other party name]", document_text)
         self.assertEqual(workbook.media_type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         self.assertIn("fictional-demo-property-schedule.xlsx", workbook.headers["content-disposition"])
         schedule = load_workbook(workbook.path, data_only=False)
         self.assertEqual(
             schedule.sheetnames,
-            ["Important review", "Property Division", "Scenario Assumptions"],
+            ["Property schedule", "Selected scenario", "Itemized proposal"],
         )
+        for sheet in schedule:
+            self.assertEqual(len(sheet._charts), 1)
         for response, required_member in (
             (docx, "word/document.xml"),
             (workbook, "xl/workbook.xml"),
         ):
             with ZipFile(response.path) as archive:
                 self.assertIn(required_member, archive.namelist())
-                if required_member == "word/document.xml":
-                    self.assertIn("Sam Taylor (fictional)", archive.read(required_member).decode())
-                    self.assertIn("Fictional home equity", archive.read(required_member).decode())
+                if required_member == "xl/workbook.xml":
+                    chart_paths = [
+                        name for name in archive.namelist()
+                        if name.startswith("xl/charts/chart") and name.endswith(".xml")
+                    ]
+                    self.assertEqual(len(chart_paths), 3)
 
     def test_demo_export_rejects_out_of_range_dates_and_shares(self) -> None:
         with self.assertRaises(ValidationError):
