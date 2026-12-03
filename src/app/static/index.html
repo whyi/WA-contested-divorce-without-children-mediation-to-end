@@ -2148,13 +2148,8 @@
               || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
           });
-          if (document.documentElement.dataset.headerSignedOut === "true") {
-            document.getElementById("account-entry").hidden = false;
-          }
-          if (window.location.pathname.startsWith("/demo")) {
-            document.getElementById("login-entry").hidden = false;
-          }
-          if (document.documentElement.dataset.headerSignedIn === "true") {
+          if (!window.location.pathname.startsWith("/demo")
+            && document.documentElement.dataset.headerSignedIn === "true") {
             for (const id of ["account-tools-link", "your-case-entry", "logout-button"]) {
               document.getElementById(id).hidden = false;
             }
@@ -15155,43 +15150,6 @@
           document.getElementById("account-entry").style.display = "";
         }
 
-        async function showDemoSignupForVerifiedSignOut() {
-          const accountEntry = document.getElementById("account-entry");
-          const loginEntry = document.getElementById("login-entry");
-          try {
-            const response = await fetch("/api/v1/dashboard/status", {
-              credentials: "same-origin",
-              cache: "no-store",
-              headers: { Accept: "application/json" },
-            });
-            if (response.status === 401) {
-              delete document.documentElement.dataset.headerSessionFailed;
-              rememberVerifiedPublicSignOut();
-              showSignedOutNavigation();
-              document.body.dataset.demoSignedOut = "true";
-              loginEntry.hidden = false;
-              accountEntry.hidden = false;
-              return;
-            }
-            if (!response.ok) throw new Error("Could not verify the session for signup navigation.");
-            delete document.documentElement.dataset.headerSessionFailed;
-            showSignedInNavigation();
-            document.documentElement.dataset.headerSignedIn = "true";
-            delete document.body.dataset.demoSignedOut;
-            loginEntry.hidden = true;
-            accountEntry.hidden = true;
-          } catch (error) {
-            document.documentElement.dataset.headerSessionFailed = "true";
-            delete document.body.dataset.demoSignedOut;
-            loginEntry.hidden = false;
-            accountEntry.hidden = true;
-            console.error(
-              error instanceof Error ? error.message : "Could not verify the session for signup navigation.",
-              error,
-            );
-          }
-        }
-
         logoutButton.addEventListener("click", async () => {
           logoutButton.disabled = true;
           try {
@@ -15344,9 +15302,6 @@
         const demoPageHasCase = Boolean(
           demoCaseData?.id && demoCaseData.id === demoCurrentCaseId,
         );
-        if (window.location.pathname.startsWith("/demo")) {
-          void showDemoSignupForVerifiedSignOut();
-        }
         if (window.location.pathname === "/" && new URLSearchParams(window.location.search).has("start_path")) {
           const query = new URLSearchParams(window.location.search);
           query.delete("start_path");
