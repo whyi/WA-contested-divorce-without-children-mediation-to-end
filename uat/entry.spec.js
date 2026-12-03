@@ -1146,6 +1146,12 @@ test("demo Information gathering retains created attempt circles", async ({ page
   ]);
   await expect(page.locator("#wizard-case-progress-list [aria-current=\"step\"]"))
     .toHaveAttribute("aria-label", "Information gathering");
+  await expect(page.locator('#wizard-case-progress-list button[data-ordinal="1"]'))
+    .toHaveAttribute("data-state", "past");
+  await expect(page.locator('#wizard-case-progress-list button[data-ordinal="2"]'))
+    .toHaveAttribute("data-state", "past");
+  await expect(page.locator("#wizard-case-progress-list [data-state=\"current\"]"))
+    .toHaveCount(1);
   fixture.verify();
 });
 

@@ -10501,10 +10501,10 @@
             const label = document.createElement("span");
             button.type = "button";
             button.dataset.ordinal = String(ordinal);
-            button.dataset.state = ordinal < attemptCount || snapshot ? "past" : "current";
+            button.dataset.state = "past";
             button.disabled = false;
             button.setAttribute("aria-label",
-              `${caseAttemptLabel(ordinal)}, ${snapshot ? "read-only" : "current"}`);
+              `${caseAttemptLabel(ordinal)}, ${snapshot ? "read-only" : "available"}`);
             circle.className = "demo-attempt-circle";
             circle.textContent = String(ordinal);
             circle.setAttribute("aria-hidden", "true");
@@ -15517,10 +15517,8 @@
         } else if (demoWizardMode) {
           document.body.dataset.demoPage = "wizard";
           wizardDemoPage.hidden = false;
-          void initializeWizardDraft().then(() => {
-            renderDemoWizardAttemptProgress();
-            resetWizardScroll();
-          });
+          renderDemoWizardAttemptProgress();
+          void initializeWizardDraft().then(resetWizardScroll);
         } else {
           loadDashboardStatus({ isStartup: true });
         }
