@@ -3,11 +3,13 @@ import json
 import logging
 from collections import defaultdict
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from botocore.exceptions import BotoCoreError
 from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -67,6 +69,9 @@ SETTLEMENT_CONSENT_NOTICE_VERSION = "settlement-planning-v1"
 MAX_LEDGER_EVENTS_PER_CASE = 25_000
 DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+DEMO_DOCUMENTS_DIR = Path(__file__).parent / "static"
+DEMO_DOCX_FILENAME = "fictional-demo-cr2a-proposal.docx"
+DEMO_XLSX_FILENAME = "fictional-demo-property-schedule.xlsx"
 
 
 class ConsentCreate(BaseModel):
@@ -637,193 +642,29 @@ def _prepare_attempt_offer_export(
     return attempt, version
 
 
-def _demo_export_files(payload: DemoExportRequest) -> tuple[MediationOfferTerms, SettlementScenarioResult]:
-    window = RelationshipWindow(
-        id="fictional-demo",
-        label="Fictional demo dates",
-        relationship_type="alternate",
-        start_date=payload.start_date,
-        separation_date=payload.end_date,
-        assumption_note="Fictional sample dates for a product preview; not a legal characterization.",
-    )
-    scenario = generate_scenarios(
-        ScenarioAxes(
-            relationship_windows=[window],
-            tracing_methods=["explicit"],
-            community_share_bps=[payload.community_share_bps],
-        )
-    )[0]
-    ledgers = [
-        AssetLedger(
-            asset_id=UUID("00000000-0000-4000-8000-000000000001"),
-            name="Fictional home equity",
-            kind="asset",
-            events=[
-                LedgerEvent(
-                    effective_date=payload.start_date,
-                    event_type="acquisition",
-                    amount_cents=33_000_000,
-                    source_allocations={
-                        "user_separate": 10_000_000,
-                        "other_separate": 8_000_000,
-                        "community": 15_000_000,
-                        "unresolved": 0,
-                    },
-                    provenance="scenario_assumed",
-                    note="Fictional demo value and allocations.",
-                )
-            ],
-        ),
-        AssetLedger(
-            asset_id=UUID("00000000-0000-4000-8000-000000000002"),
-            name="Fictional savings",
-            kind="asset",
-            events=[
-                LedgerEvent(
-                    effective_date=payload.start_date,
-                    event_type="acquisition",
-                    amount_cents=8_500_000,
-                    source_allocations={
-                        "user_separate": 4_000_000,
-                        "other_separate": 1_500_000,
-                        "community": 3_000_000,
-                        "unresolved": 0,
-                    },
-                    provenance="scenario_assumed",
-                    note="Fictional demo value and allocations.",
-                )
-            ],
-        ),
-        AssetLedger(
-            asset_id=UUID("00000000-0000-4000-8000-000000000003"),
-            name="Fictional credit-card debt",
-            kind="debt",
-            events=[
-                LedgerEvent(
-                    effective_date=payload.start_date,
-                    event_type="acquisition",
-                    amount_cents=1_200_000,
-                    source_allocations={
-                        "user_separate": 0,
-                        "other_separate": 0,
-                        "community": 1_200_000,
-                        "unresolved": 0,
-                    },
-                    provenance="scenario_assumed",
-                    note="Fictional demo liability and allocation.",
-                )
-            ],
-        ),
-    ]
-    terms = MediationOfferTerms(
-        offer_from="Sam Taylor (fictional)",
-        offer_to="Alex Taylor (fictional)",
-        county="King",
-        terms=[
-            "Fictional sample proposal only; these names, figures, and allocations are invented.",
-            (
-                f"Illustrative community share: "
-                f"{payload.community_share_bps / 100:g}% to the proposing party."
-            ),
-            "Each party retains the fictional property and debts shown in their proposed column.",
-        ],
-    )
-    return terms, calculate_scenario(scenario, ledgers)
-
-
-@demo_export_router.post("/demo/exports/docx")
-def create_demo_settlement_offer(payload: DemoExportRequest) -> Response:
-    terms, result = _demo_export_files(payload)
-    docx = render_mediation_offer_docx(terms, result)
-    if len(docx) > get_settings().max_upload_bytes:
-        raise HTTPException(status_code=413, detail="Generated demo proposal exceeds the file size limit.")
-    return Response(
-        content=docx,
+@demo_export_router.get("/demo/exports/docx")
+def download_demo_settlement_offer() -> FileResponse:
+    path = DEMO_DOCUMENTS_DIR / DEMO_DOCX_FILENAME
+    if not path.is_file():
+        raise HTTPException(status_code=503, detail="The fixed demo Word document is unavailable.")
+    return FileResponse(
+        path,
         media_type=DOCX_MEDIA_TYPE,
-        headers={
-            "Cache-Control": "no-store",
-            "Content-Disposition": 'attachment; filename="fictional-demo-cr2a-proposal.docx"',
-            "X-Content-Type-Options": "nosniff",
-        },
+        filename=DEMO_DOCX_FILENAME,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 
-@demo_export_router.post("/demo/exports/xlsx")
-def create_demo_settlement_property_schedule(payload: DemoExportRequest) -> Response:
-    terms, result = _demo_export_files(payload)
-    start = OverviewSnapshot(
-        date=payload.start_date,
-        balances=[
-            OverviewBalance(category="Home equity", you_cents=10_000_000, other_cents=8_000_000),
-            OverviewBalance(category="Cash and savings", you_cents=4_000_000, other_cents=1_500_000),
-            OverviewBalance(category="Debt", you_cents=0, other_cents=0),
-        ],
-    )
-    proposal_rows = []
-    end_category_rows: dict[str, list[int]] = {}
-    for ledger in result.ledgers:
-        category = (
-            "Home equity" if "home" in ledger.name.lower()
-            else "Cash and savings" if "savings" in ledger.name.lower()
-            else "Debt"
-        )
-        balances = ledger.balances
-        community_for_user = balances.community_cents * payload.community_share_bps // 10000
-        combined_cents = (
-            balances.user_separate_cents
-            + balances.other_separate_cents
-            + balances.community_cents
-            + balances.unresolved_cents
-        )
-        if ledger.kind == "debt":
-            combined_cents = -combined_cents
-            community_for_user = -balances.community_cents * payload.community_share_bps // 10000
-        user_cents = (
-            balances.user_separate_cents
-            + community_for_user
-        ) if ledger.kind == "asset" else community_for_user
-        other_cents = combined_cents - user_cents
-        end_category_rows.setdefault(category, [0, 0])
-        end_category_rows[category][0] += user_cents
-        end_category_rows[category][1] += other_cents
-        proposal_rows.append(OverviewProposalRow(
-            key=f"demo:{ledger.asset_id}",
-            name=ledger.name,
-            kind="asset" if ledger.kind == "asset" else "liability",
-            category=category,
-            description="Fictional demo property schedule value.",
-            ownership=None,
-            title_status=None,
-            observed_date=payload.end_date,
-            you_cents=user_cents,
-            other_cents=other_cents,
-            amount_cents=combined_cents,
-        ))
-    end = OverviewSnapshot(date=payload.end_date, balances=[
-        OverviewBalance(category=category, you_cents=user_cents, other_cents=other_cents)
-        for category, (user_cents, other_cents) in end_category_rows.items()
-    ])
-    overview = AssetOverview(snapshots=[start, end])
-    selection = OverviewScenarioExport(
-        expected_revision=0,
-        attempt_ordinal=1,
-        start_date=payload.start_date,
-        end_date=payload.end_date,
-        community_share_bps=payload.community_share_bps,
-        proposal_date=payload.end_date,
-        proposal_rows=proposal_rows,
-    )
-    workbook = render_overview_scenario_draft(overview, selection, "xlsx")
-    if len(workbook) > get_settings().max_upload_bytes:
-        raise HTTPException(status_code=413, detail="Generated demo schedule exceeds the file size limit.")
-    return Response(
-        content=workbook,
+@demo_export_router.get("/demo/exports/xlsx")
+def download_demo_settlement_property_schedule() -> FileResponse:
+    path = DEMO_DOCUMENTS_DIR / DEMO_XLSX_FILENAME
+    if not path.is_file():
+        raise HTTPException(status_code=503, detail="The fixed demo Excel document is unavailable.")
+    return FileResponse(
+        path,
         media_type=XLSX_MEDIA_TYPE,
-        headers={
-            "Cache-Control": "no-store",
-            "Content-Disposition": 'attachment; filename="fictional-demo-property-schedule.xlsx"',
-            "X-Content-Type-Options": "nosniff",
-        },
+        filename=DEMO_XLSX_FILENAME,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 
