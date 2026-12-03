@@ -20,6 +20,7 @@
         const canReuseSignedOutHeader = isPublicHeaderPage;
         const headerSessionStorageKey = "casework-public-header-session";
         const hasVerifiedSession = document.documentElement.dataset.headerSession === "verified";
+        const hasVerifiedSignedOut = document.documentElement.dataset.headerSignedOut === "true";
         if (hasVerifiedSession) {
           document.documentElement.dataset.headerSignedIn = "true";
         }
@@ -37,7 +38,9 @@
             console.warn("Could not read the public header session hint.", error);
           }
         }
-        if (hasCachedSignedOutSession) {
+        if (hasVerifiedSignedOut) {
+          document.documentElement.dataset.headerSignedOut = "true";
+        } else if (hasCachedSignedOutSession) {
           document.documentElement.dataset.headerSignedOut = "true";
         } else if (isPublicHeaderPage && !hasVerifiedSession) {
           document.documentElement.dataset.headerSessionPending = "true";

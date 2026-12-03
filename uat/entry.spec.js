@@ -92,8 +92,15 @@ async function installFixtures(page, { mode = null, hasCase = true, authenticate
     const path = url.pathname;
     requests.push(`${request.method()} ${path}`);
     if (request.isNavigationRequest()) {
-      await route.fulfill({ contentType: "text/html", body: signedIn
-        ? html.replace('<html lang="en">', '<html lang="en" data-header-session="verified">') : html });
+      let responseHtml = signedIn
+        ? html.replace('<html lang="en">', '<html lang="en" data-header-session="verified">')
+        : html;
+      if (!signedIn && path.startsWith("/demo/")) {
+        responseHtml = responseHtml
+          .replace('<html lang="en">', '<html lang="en" data-header-signed-out="true">')
+          .replace('id="account-entry" href="/?auth=signup" hidden', 'id="account-entry" href="/?auth=signup"');
+      }
+      await route.fulfill({ contentType: "text/html", body: responseHtml });
       return;
     }
     if (request.method() === "GET" && homepageImages.has(path)) {

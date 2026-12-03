@@ -529,7 +529,7 @@ def support_configuration(response: Response) -> dict[str, str | None]:
     return {"contact_url": settings.support_contact_url}
 
 
-def _application_page(*, signed_in: bool = False) -> HTMLResponse:
+def _application_page(*, signed_in: bool = False, signed_out: bool = False) -> HTMLResponse:
     html = LOGIN_PAGE.read_text(encoding="utf-8")
     if signed_in:
         html = html.replace('<html lang="en">', '<html lang="en" data-header-session="verified">', 1)
@@ -538,6 +538,9 @@ def _application_page(*, signed_in: bool = False) -> HTMLResponse:
         html = html.replace('id="logout-button" type="button" hidden', 'id="logout-button" type="button"', 1)
         html = html.replace('id="login-entry" href="/?auth=login"', 'id="login-entry" href="/?auth=login" hidden', 1)
         html = html.replace('id="account-entry" href="/?auth=signup" hidden', 'id="account-entry" href="/?auth=signup" hidden', 1)
+    elif signed_out:
+        html = html.replace('<html lang="en">', '<html lang="en" data-header-signed-out="true">', 1)
+        html = html.replace('id="account-entry" href="/?auth=signup" hidden', 'id="account-entry" href="/?auth=signup"', 1)
     return HTMLResponse(html, headers={"Cache-Control": "no-store", "Vary": "Cookie, Authorization"})
 
 
@@ -559,10 +562,17 @@ def _verified_public_page_session(request: Request) -> bool:
         raise HTTPException(status_code=503, detail="Your session could not be verified. Please retry.") from error
 
 
+def _public_page_header_state(request: Request) -> tuple[bool, bool]:
+    if not (request.cookies.get("auth_access") or request.headers.get("authorization", "").startswith("Bearer ")):
+        return False, True
+    return _verified_public_page_session(request), False
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/pricing", response_class=HTMLResponse, include_in_schema=False)
 def home(request: Request) -> HTMLResponse:
-    return _application_page(signed_in=_verified_public_page_session(request))
+    signed_in, signed_out = _public_page_header_state(request)
+    return _application_page(signed_in=signed_in, signed_out=signed_out)
 
 
 @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
@@ -587,12 +597,14 @@ def demo_asset_overview(request: Request) -> Response:
     case_id = request.query_params.get("demo_case_id")
     if not case_id:
         return RedirectResponse("/demo/start?source=demo1")
-    return _application_page(signed_in=_verified_public_page_session(request))
+    signed_in, signed_out = _public_page_header_state(request)
+    return _application_page(signed_in=signed_in, signed_out=signed_out)
 
 
 @app.get("/demo/start", response_class=HTMLResponse, include_in_schema=False)
 def demo_start_page(request: Request) -> Response:
-    return _application_page(signed_in=_verified_public_page_session(request))
+    signed_in, signed_out = _public_page_header_state(request)
+    return _application_page(signed_in=signed_in, signed_out=signed_out)
 
 
 @app.get(
@@ -612,9 +624,10 @@ def demo_start_page(request: Request) -> Response:
 @app.get("/case/assets", response_class=HTMLResponse, include_in_schema=False)
 def onboarding_page(request: Request) -> HTMLResponse:
     signed_in = getattr(request.state, "header_session_verified", False)
+    signed_out = False
     if request.url.path.startswith("/demo/"):
-        signed_in = _verified_public_page_session(request)
-    return _application_page(signed_in=signed_in)
+        signed_in, signed_out = _public_page_header_state(request)
+    return _application_page(signed_in=signed_in, signed_out=signed_out)
 
 
 @app.get("/demo/documents", include_in_schema=False)
