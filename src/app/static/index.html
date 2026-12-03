@@ -1038,7 +1038,8 @@
       .wizard-case-navigation, body:is([data-demo-page="settlement"], [data-case-workspace], [data-settlement-completion-page="true"]) .demo-case-navigation { grid-template-columns: minmax(150px, 1fr) auto minmax(0, 1fr); }
       .demo-case-navigation[hidden] { display: none; }
       #case-assets-view[hidden], #case-saved-files[hidden] { display:none; }
-      #case-assets-view { margin-top:24px; }
+      #case-assets-view { margin-top:0 !important; }
+      #case-assets-view > .asset-analysis { margin-top:0 !important; }
       .demo-case-nav-context { display: flex; min-width: 0; align-items: center; }
       .demo-case-nav-status { color:var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
       .demo-case-nav-links { display: flex; min-width: 0; align-items: stretch; justify-content: flex-end; gap: 4px; }
@@ -1251,6 +1252,10 @@
       .settlement-response-checklist h4 { margin: 20px 0 6px; }
       .preparation-view { padding-top: 12px; }
       .preparation-view:has(> #wizard-demo) { padding-top:0; }
+      #preparation-view:has(> #asset-analysis-view) { padding-top:0; }
+      #preparation-view:has(> #case-asset-layout) { padding-top:0; }
+      #case-assets-view > .asset-analysis { margin-top:0 !important; }
+      #preparation-view > .asset-analysis { margin-top:0 !important; }
       main > .preparation-view > .existing-offer-panel { max-width:760px; margin:0 auto 24px; }
       .materials-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 20px; }
       .materials-import { min-height: 46px; padding: 0 17px; border:0; border-radius: 7px; color:var(--theme-text-fff); background:var(--green-dark); cursor: pointer; font: inherit; font-weight: 750; }
@@ -2482,10 +2487,10 @@
             <nav class="demo-case-navigation" id="demo-case-navigation" aria-label="Demo case navigation" hidden>
               <div class="demo-case-nav-context">
                 <span class="demo-case-nav-status" id="demo-current-case-status">Active case</span>
+                <p class="demo-attempt-progress-status" id="demo-attempt-progress-status" role="status" aria-live="polite"></p>
               </div>
               <nav class="demo-attempt-progress" id="demo-attempt-progress" aria-label="Demo negotiation attempts" hidden>
                 <ol id="demo-attempt-progress-list"></ol>
-                <p class="demo-attempt-progress-status" id="demo-attempt-progress-status" role="status" aria-live="polite"></p>
               </nav>
               <p class="demo-case-state-status" id="demo-case-state-status" role="status" aria-live="polite" hidden></p>
             </nav>
@@ -6916,7 +6921,6 @@
           progress.style.setProperty("--case-progress-width", `${columns * 84 + 4}px`);
           updateCaseProgressArrows(progress, list);
           const progressStatus = document.getElementById(intake ? "wizard-case-progress-status" : "demo-attempt-progress-status");
-          if (!intake && progressStatus.previousElementSibling !== caseStatus) caseStatus.after(progressStatus);
           progressStatus.textContent =
             intake ? (intakeReadOnly ? "Information gathering is read-only." : "Information gathering is the current step.")
               : acceptedSelected ? "Offer Accepted is the current step."
