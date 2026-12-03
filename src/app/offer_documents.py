@@ -1123,6 +1123,17 @@ def render_property_schedule_xlsx(
         milestones.column_dimensions["B"].width = 18
         milestones.freeze_panes = "A2"
 
+    start_date = result.scenario.relationship_window.start_date
+    end_date = result.scenario.relationship_window.separation_date
+    you_net = result.user_net_cents / 100
+    other_net = result.other_net_cents / 100
+    combined_net = (result.user_net_cents + result.other_net_cents) / 100
+    timeline = [
+        [start_date, 0.0, 0.0, 0.0, 0.0, None, None, "Relationship start"],
+        [end_date, you_net, other_net, combined_net, None, combined_net, combined_net, "Division date; proposal total"],
+    ]
+    _append_overview_chart(sheet, timeline)
+
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()

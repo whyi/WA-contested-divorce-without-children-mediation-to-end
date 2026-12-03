@@ -158,6 +158,8 @@ class MediationOfferDocumentTests(unittest.TestCase):
         self.assertEqual(review["A1"].value, PROPOSED_DISCLOSURE_LABEL)
         self.assertEqual(review["A2"].value, PROPOSAL_BOUNDARY_DISCLOSURE)
         self.assertIn("not legal classifications", review["A3"].value)
+        self.assertEqual(len(sheet._charts), 1)
+        self.assertEqual(sheet._charts[0].title.tx.rich.p[0].r[0].t, "Net assets across the timeline")
 
     def test_workbook_treats_user_supplied_asset_names_as_text(self) -> None:
         from app.settlement_planning import AssetLedger, LedgerEvent, calculate_scenario
