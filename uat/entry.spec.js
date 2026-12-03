@@ -1332,8 +1332,20 @@ test("Get started stays hidden until a public-page session check confirms sign-o
 
 test("signed-out demo pages show Get started after session verification", async ({ page }) => {
   const fixture = await installFixtures(page);
-  for (const path of ["/demo/start?source=demo1", "/demo/start?source=demo2"]) {
+  for (const path of [
+    "/demo/start?source=demo1",
+    "/demo/start?source=demo2",
+    "/demo/wizard?source=demo1&demo_case_id=demo-regression",
+    "/demo?source=demo1&demo_case_id=demo-regression&attempt=1",
+    "/demo/settlement-completion?source=demo1&demo_case_id=demo-regression",
+    "/demo/rejection-completion?source=demo1&demo_case_id=demo-regression",
+  ]) {
     await page.goto(`${origin}${path}`);
+    await expect(page.locator("#account-entry")).toBeVisible();
+    await expect(page.locator("#account-entry")).toHaveAttribute("href", "/?auth=signup");
+    await expect(page.locator("#login-entry")).toBeVisible();
+    await expect(page.locator("#pricing-entry")).toBeVisible();
+    await expect(page.locator("#demo1-entry")).toBeVisible();
   }
   fixture.verify();
 });
@@ -1361,8 +1373,20 @@ test("signed-in Your case navigation to demo keeps demo wizard content visible",
 
 test("signed-in demo pages keep Get started hidden", async ({ page }) => {
   const fixture = await installFixtures(page, { authenticated: true });
-  await page.goto(`${origin}/demo/start?source=demo1`);
-  await expectGetStartedHidden(page);
+  for (const path of [
+    "/demo/start?source=demo1",
+    "/demo/wizard?source=demo1&demo_case_id=demo-regression",
+    "/demo?source=demo1&demo_case_id=demo-regression&attempt=1",
+    "/demo/settlement-completion?source=demo1&demo_case_id=demo-regression",
+    "/demo/rejection-completion?source=demo1&demo_case_id=demo-regression",
+  ]) {
+    await page.goto(`${origin}${path}`);
+    await expectGetStartedHidden(page);
+    await expect(page.locator("#login-entry")).toBeHidden();
+    await expect(page.locator("#account-tools-link")).toBeVisible();
+    await expect(page.locator("#your-case-entry")).toBeVisible();
+    await expect(page.locator("#logout-button")).toBeVisible();
+  }
   fixture.verify();
 });
 

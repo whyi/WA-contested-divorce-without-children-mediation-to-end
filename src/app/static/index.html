@@ -13,8 +13,9 @@
           window.history.scrollRestoration = "manual";
         }
         const view = new URLSearchParams(window.location.search).get("view");
-        const isPublicHeaderPage = path === "" || path === "/pricing" || path.startsWith("/demo/");
-        if (path.startsWith("/demo/")) {
+        const isDemoHeaderPage = path === "/demo" || path.startsWith("/demo/");
+        const isPublicHeaderPage = path === "" || path === "/pricing" || isDemoHeaderPage;
+        if (isDemoHeaderPage) {
           document.documentElement.dataset.demoHeader = "true";
         }
         const canReuseSignedOutHeader = isPublicHeaderPage;
@@ -2203,7 +2204,7 @@
         (() => {
           const currentRoute = (url) => {
             if (url.pathname === "/pricing") return "pricing";
-            if (url.pathname.startsWith("/demo/")) {
+            if (url.pathname === "/demo" || url.pathname.startsWith("/demo/")) {
               const source = url.searchParams.get("source");
               return source === "demo2" ? "demo:demo2" : source === "demo1" ? "demo:demo1" : null;
             }
