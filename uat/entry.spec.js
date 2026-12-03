@@ -96,6 +96,9 @@ test("guided demo starts with information gathering", async ({ page }) => {
     else await page.locator("#settlement-demo-response-next").click();
   }
   await expect(page).toHaveURL(/\/demo\/settlement-completion/);
+  await page.getByRole("button", { name: "Information gathering", exact: true }).click();
+  await expect(page).toHaveURL(/\/demo\/wizard\?source=demo1&demo_case_id=/);
+  await expect(page.getByRole("button", { name: "Offer Accepted", exact: true })).toBeVisible();
   fixture.verify();
 });
 
