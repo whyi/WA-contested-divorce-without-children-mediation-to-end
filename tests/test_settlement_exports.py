@@ -496,6 +496,10 @@ class SettlementExportRouteTests(unittest.TestCase):
         self.assertIn("37%", "\n".join(paragraph.text for paragraph in demo_document.paragraphs))
         self.assertEqual(workbook.media_type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         self.assertIn("fictional-demo-property-schedule.xlsx", workbook.headers["Content-Disposition"])
+        schedule = load_workbook(BytesIO(workbook.body), data_only=False)
+        property_sheet = schedule["Property Division"]
+        self.assertEqual(len(property_sheet._charts), 1)
+        self.assertEqual(property_sheet._charts[0].title.tx.rich.p[0].r[0].t, "Net assets across the timeline")
         for response, required_member in (
             (docx, "word/document.xml"),
             (workbook, "xl/workbook.xml"),
