@@ -39,12 +39,24 @@ class AuthenticationServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "common"):
             validate_password("Password123!")
 
+    def test_rejects_password_missing_required_character_types(self) -> None:
+        cases = (
+            ("lowercaseonly123!", "uppercase"),
+            ("UPPERCASEONLY123!", "lowercase"),
+            ("StrongPasswordOnly!", "number"),
+            ("StrongPassword123", "special"),
+        )
+        for password, expected in cases:
+            with self.subTest(password=password):
+                with self.assertRaisesRegex(ValueError, expected):
+                    validate_password(password)
+
     def test_password_size_limit_counts_utf8_bytes(self) -> None:
         with self.assertRaisesRegex(ValueError, "1024"):
             validate_password("éabc123456789xyz" * 70)
 
     def test_password_hash_verifies_without_storing_plaintext(self) -> None:
-        password = "correct horse battery staple 92!"
+        password = "Correct Horse Battery Staple 92!"
         password_hash = hash_password(password)
 
         self.assertNotEqual(password_hash, password)

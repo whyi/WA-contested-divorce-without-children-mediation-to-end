@@ -4813,6 +4813,63 @@ test("Account shows the signed-in email and names and labels paid entitlement Es
   fixture.verify();
 });
 
+test("Account profile fields support cancel and strong-password validation", async ({ page }) => {
+  const mutations = [];
+  const fixture = await installFixtures(page, {
+    authenticated: true,
+    mutationHandler: request => {
+      const path = new URL(request.url()).pathname;
+      mutations.push([request.method(), path, request.postDataJSON()]);
+      if (path === "/api/auth/account/names") {
+        return { body: {
+          email:"synthetic@example.invalid",
+          first_name:"Updated", last_name:"Synthetic",
+          attempt_plan:"free", attempts_used:0, attempt_limit:1, attempts_remaining:1,
+        } };
+      }
+      if (path === "/api/auth/account/password") {
+        return { body: { message:"Password updated. Sign in again." } };
+      }
+      return null;
+    },
+  });
+  await page.goto(`${origin}/?view=account`);
+  await expect(page.locator('[data-account-edit="first-name"]')).toBeVisible();
+
+  await page.locator('[data-account-edit="first-name"]').click();
+  await page.locator('[data-account-edit-row="first-name"] input').fill("Discarded");
+  await page.locator('[data-account-edit-row="first-name"] .account-edit-cancel').click();
+  await expect(page.locator("#account-profile-first-name")).toHaveText("Synthetic");
+
+  await page.locator('[data-account-edit="first-name"]').click();
+  await page.locator('[data-account-edit-row="first-name"] input').fill("Updated");
+  await page.locator('[data-account-edit-row="first-name"] .account-edit-ok').click();
+  await expect(page.locator("#account-profile-first-name")).toHaveText("Synthetic");
+
+  await page.locator('[data-account-edit="password"]').click();
+  await page.locator('[data-account-edit-row="password"] input').nth(0).fill("CurrentPassword123!");
+  await page.locator('[data-account-edit-row="password"] input').nth(1).fill("weak");
+  await page.locator('[data-account-edit-row="password"] .account-edit-ok').click();
+  await expect(page.locator("#account-profile-status")).toContainText("16+ characters");
+
+  await page.locator('[data-account-edit-row="password"] input').nth(1).fill("StrongUpdatedPassword123!");
+  await page.locator('[data-account-edit-row="password"] input').nth(2).fill("DifferentPassword123!");
+  await page.locator('[data-account-edit-row="password"] .account-edit-ok').click();
+  await expect(page.locator("#account-profile-status")).toHaveText("The new passwords do not match.");
+
+  await page.locator('[data-account-edit-row="password"] input').nth(2).fill("StrongUpdatedPassword123!");
+  await page.locator('[data-account-edit-row="password"] .account-edit-ok').click();
+  await expect(page.locator("#account-profile-status")).toHaveText("Password updated.");
+
+  await expect(page.locator('[data-account-edit-row="email"] [data-account-edit]')).toHaveCount(0);
+
+  expect(mutations.map(([method, path]) => `${method} ${path}`)).toEqual([
+    "PATCH /api/auth/account/names",
+    "POST /api/auth/account/password",
+  ]);
+  fixture.verify();
+});
+
 for (const path of [
   `/settlement-completion?case_id=${caseId}&asset_attempt=1`,
   `/rejection-completion?case_id=${caseId}`,

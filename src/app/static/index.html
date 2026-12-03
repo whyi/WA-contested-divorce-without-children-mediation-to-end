@@ -1560,6 +1560,34 @@
       .account-danger-button:disabled { opacity: .6; cursor: not-allowed; }
       .account-profile dt { color:var(--muted); font-size: 12px; }
       .account-profile dd { margin: 0; overflow-wrap: anywhere; font-weight: 650; font-size: 14px; text-align: right; }
+      .account-edit-row { display: flex; justify-content: flex-end; align-items: center; gap: 8px; min-width: 0; }
+      .account-edit-value { min-width: 0; overflow-wrap: anywhere; }
+      .account-edit-button,
+      .account-edit-ok,
+      .account-edit-cancel {
+        min-height: 36px;
+        padding: 7px 11px;
+        border: 1px solid var(--theme-border-d8e0d9);
+        border-radius: 7px;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 750;
+        cursor: pointer;
+      }
+      .account-edit-button,
+      .account-edit-cancel { color: var(--theme-text-33463b); background: var(--theme-background-fff); }
+      .account-edit-button:hover,
+      .account-edit-cancel:hover { border-color: var(--green); color: var(--theme-text-254a39); background: var(--theme-background-f1f4f1); }
+      .account-edit-ok { border-color: var(--green); color: var(--theme-text-fff); background: var(--green); }
+      .account-edit-ok:hover { border-color: var(--green-dark); background: var(--green-dark); }
+      .account-edit-button:disabled,
+      .account-edit-ok:disabled,
+      .account-edit-cancel:disabled { opacity: .55; cursor: not-allowed; }
+      .account-edit-form { display: grid; justify-items: end; gap: 8px; width: 100%; max-width: 360px; margin-left: auto; }
+      .account-edit-form input { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--theme-border-d5ded6); border-radius: 7px; color: var(--theme-text-33463b); background: var(--theme-background-fff); font: inherit; }
+      .account-edit-form input:focus { border-color: var(--green); outline: 3px solid rgba(47, 102, 82, .17); }
+      .account-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
+      .account-password-rules { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; text-align: right; }
       .account-tools-link[hidden] { display: none; }
       .authenticated-view .nav a.account-tools-link:not([hidden]) { display: inline-block; }
       #your-case-entry[hidden] { display: none; }
@@ -2416,7 +2444,7 @@
                 <label for="signup-password">Password
                   <input id="signup-password" name="password" type="password" autocomplete="new-password" minlength="15" maxlength="1024" required aria-describedby="password-hint">
                 </label>
-                <p class="account-footnote" id="password-hint">Use at least 15 characters. Choose a password you do not use elsewhere.</p>
+                <p class="account-footnote" id="password-hint">Use at least 16 characters with lowercase, uppercase, number, and special character.</p>
                 <p class="auth-terms">By selecting “Agree and sign up,” you agree to the <a href="/terms#terms" target="_blank" rel="noopener">Casework Terms</a> and acknowledge the <a href="/privacy#privacy" target="_blank" rel="noopener">Privacy Notice</a>. Casework is a preparation tool, not legal advice.</p>
                 <button class="button button-primary" id="signup-submit" type="submit" disabled>Agree and sign up</button>
                 <button class="auth-back" id="auth-use-login" type="button">Already have an account? Log in</button>
@@ -2462,7 +2490,7 @@
                   <label for="reset-confirm">Confirm new password
                     <input id="reset-confirm" type="password" autocomplete="new-password" minlength="15" maxlength="1024" required>
                   </label>
-                  <p class="account-footnote">Use at least 15 characters. Choose a password you do not use elsewhere.</p>
+                  <p class="account-footnote">Use at least 16 characters with lowercase, uppercase, number, and special character.</p>
                   <p class="account-status" id="reset-match-status" role="status"></p>
                   <button class="button button-primary" id="reset-update" type="submit" disabled>Update</button>
                 </div>
@@ -2527,10 +2555,22 @@
               </div>
               <section class="account-profile" id="account-profile" aria-label="Account details">
                 <dl>
-                  <div><dt>First name</dt><dd id="account-profile-first-name">Loading…</dd></div>
-                  <div><dt>Last name</dt><dd id="account-profile-last-name">Loading…</dd></div>
-                  <div><dt>Email</dt><dd id="account-profile-email">Loading…</dd></div>
-                  <div><dt>Password</dt><dd id="account-profile-password">Not displayed for security</dd></div>
+                  <div data-account-edit-row="first-name">
+                    <dt>First name</dt>
+                    <dd><span class="account-edit-row"><span class="account-edit-value" id="account-profile-first-name">Loading…</span><button class="account-edit-button" type="button" data-account-edit="first-name">Edit</button></span></dd>
+                  </div>
+                  <div data-account-edit-row="last-name">
+                    <dt>Last name</dt>
+                    <dd><span class="account-edit-row"><span class="account-edit-value" id="account-profile-last-name">Loading…</span><button class="account-edit-button" type="button" data-account-edit="last-name">Edit</button></span></dd>
+                  </div>
+                  <div data-account-edit-row="email">
+                    <dt>Email</dt>
+                    <dd><span class="account-edit-row"><span class="account-edit-value" id="account-profile-email">Loading…</span></span></dd>
+                  </div>
+                  <div data-account-edit-row="password">
+                    <dt>Password</dt>
+                    <dd><span class="account-edit-row"><span class="account-edit-value" id="account-profile-password">Not displayed for security</span><button class="account-edit-button" type="button" data-account-edit="password">Edit</button></span></dd>
+                  </div>
                   <div><dt>Attempts used</dt><dd id="account-profile-attempts-used">Loading…</dd></div>
                   <div><dt>Attempt limit</dt><dd id="account-profile-attempt-limit">Loading…</dd></div>
                   <div><dt>Attempts remaining</dt><dd id="account-profile-attempts-remaining">Loading…</dd></div>
@@ -9187,6 +9227,168 @@
             accountProfileStatus.dataset.kind = "error";
           }
         }
+
+        function accountEditPasswordValid(password) {
+          return password.length >= 16
+            && /[a-z]/.test(password)
+            && /[A-Z]/.test(password)
+            && /[0-9]/.test(password)
+            && /[^A-Za-z0-9]/.test(password);
+        }
+
+        function cancelAccountEdit(field) {
+          const row = document.querySelector(`[data-account-edit-row="${field}"]`);
+          const form = row?.querySelector(".account-edit-form");
+          if (form) form.remove();
+          const value = row?.querySelector(".account-edit-value");
+          if (value) value.hidden = false;
+          const button = row?.querySelector("[data-account-edit]");
+          if (button) button.hidden = false;
+        }
+
+        function beginAccountEdit(field) {
+          const row = document.querySelector(`[data-account-edit-row="${field}"]`);
+          if (!row) return;
+          const value = row.querySelector(".account-edit-value");
+          const editButton = row.querySelector("[data-account-edit]");
+          if (!value || !editButton) return;
+          row.querySelector(".account-edit-form")?.remove();
+          value.hidden = true;
+          editButton.hidden = true;
+
+          const form = document.createElement("form");
+          form.className = "account-edit-form";
+          form.noValidate = true;
+
+          if (field === "first-name" || field === "last-name") {
+            const input = document.createElement("input");
+            input.type = "text";
+            input.maxLength = 100;
+            input.value = field === "first-name"
+              ? (document.getElementById("account-profile-first-name").textContent === "Not provided" ? "" : document.getElementById("account-profile-first-name").textContent)
+              : (document.getElementById("account-profile-last-name").textContent === "Not provided" ? "" : document.getElementById("account-profile-last-name").textContent);
+            input.required = true;
+            form.append(input);
+            form.addEventListener("submit", async event => {
+              event.preventDefault();
+              if (!input.value.trim()) {
+                accountProfileStatus.textContent = "Enter both a first and last name.";
+                accountProfileStatus.dataset.kind = "error";
+                input.focus();
+                return;
+              }
+              const firstName = field === "first-name"
+                ? input.value.trim()
+                : (document.getElementById("account-profile-first-name").textContent === "Not provided" ? "" : document.getElementById("account-profile-first-name").textContent);
+              const lastName = field === "last-name"
+                ? input.value.trim()
+                : (document.getElementById("account-profile-last-name").textContent === "Not provided" ? "" : document.getElementById("account-profile-last-name").textContent);
+              if (!firstName || !lastName) {
+                accountProfileStatus.textContent = "Enter both a first and last name.";
+                accountProfileStatus.dataset.kind = "error";
+                return;
+              }
+              const ok = form.querySelector(".account-edit-ok");
+              ok.disabled = true;
+              try {
+                const response = await fetch("/api/auth/account/names", {
+                  method: "PATCH", credentials: "same-origin", cache: "no-store",
+                  headers: { "Content-Type": "application/json", Accept: "application/json", ...csrfHeaders() },
+                  body: JSON.stringify({ first_name: firstName, last_name: lastName }),
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.detail || "The names could not be updated.");
+                document.getElementById("account-profile-first-name").textContent = result.first_name || "Not provided";
+                document.getElementById("account-profile-last-name").textContent = result.last_name || "Not provided";
+                cancelAccountEdit(field);
+                accountProfileStatus.textContent = "Account names updated.";
+                accountProfileStatus.dataset.kind = "success";
+              } catch (error) {
+                accountProfileStatus.textContent = error instanceof Error ? error.message : "The names could not be updated.";
+                accountProfileStatus.dataset.kind = "error";
+                ok.disabled = false;
+              }
+            });
+          } else if (field === "password") {
+            const current = document.createElement("input");
+            current.type = "password";
+            current.placeholder = "Current password";
+            current.autocomplete = "current-password";
+            current.required = true;
+            const next = document.createElement("input");
+            next.type = "password";
+            next.placeholder = "New password";
+            next.autocomplete = "new-password";
+            next.minLength = 16;
+            next.required = true;
+            const confirm = document.createElement("input");
+            confirm.type = "password";
+            confirm.placeholder = "Confirm new password";
+            confirm.autocomplete = "new-password";
+            confirm.minLength = 16;
+            confirm.required = true;
+            const rules = document.createElement("p");
+            rules.className = "account-password-rules";
+            rules.textContent = "Use 16+ characters with lowercase, uppercase, number, and special character.";
+            form.append(current, next, confirm, rules);
+            form.addEventListener("submit", async event => {
+              event.preventDefault();
+              if (!accountEditPasswordValid(next.value)) {
+                accountProfileStatus.textContent = "The new password must have 16+ characters, lowercase, uppercase, a number, and a special character.";
+                accountProfileStatus.dataset.kind = "error";
+                next.focus();
+                return;
+              }
+              if (next.value !== confirm.value) {
+                accountProfileStatus.textContent = "The new passwords do not match.";
+                accountProfileStatus.dataset.kind = "error";
+                confirm.focus();
+                return;
+              }
+              const ok = form.querySelector(".account-edit-ok");
+              ok.disabled = true;
+              try {
+                const response = await fetch("/api/auth/account/password", {
+                  method: "POST", credentials: "same-origin", cache: "no-store",
+                  headers: { "Content-Type": "application/json", Accept: "application/json", ...csrfHeaders() },
+                  body: JSON.stringify({
+                    current_password: current.value,
+                    new_password: next.value,
+                    confirm_password: confirm.value,
+                  }),
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.detail || "The password could not be updated.");
+                accountProfileStatus.textContent = "Password updated.";
+                accountProfileStatus.dataset.kind = "success";
+                cancelAccountEdit(field);
+              } catch (error) {
+                accountProfileStatus.textContent = error instanceof Error ? error.message : "The password could not be updated.";
+                accountProfileStatus.dataset.kind = "error";
+                ok.disabled = false;
+              }
+            });
+          }
+
+          const actions = document.createElement("div");
+          actions.className = "account-edit-actions";
+          const ok = document.createElement("button");
+          ok.type = "submit";
+          ok.className = "account-edit-ok";
+          ok.textContent = "OK";
+          const cancel = document.createElement("button");
+          cancel.type = "button";
+          cancel.className = "account-edit-cancel";
+          cancel.textContent = "Cancel";
+          cancel.addEventListener("click", () => cancelAccountEdit(field));
+          actions.append(ok, cancel);
+          form.append(actions);
+          value.parentElement.append(form);
+        }
+
+        document.querySelectorAll("[data-account-edit]").forEach(button => {
+          button.addEventListener("click", () => beginAccountEdit(button.dataset.accountEdit));
+        });
 
         async function loadPlanCard() {
           planName.textContent = "Checking your plan…";

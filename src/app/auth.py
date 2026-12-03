@@ -35,12 +35,20 @@ def normalize_email(email: str) -> str:
 
 
 def validate_password(password: str) -> None:
-    if password.casefold() in _COMMON_PASSWORDS:
-        raise ValueError("Password is too common.")
-    if len(password) < 15:
-        raise ValueError("Password must be at least 15 characters long.")
     if len(password.encode("utf-8")) > 1024:
         raise ValueError("Password must not exceed 1024 characters.")
+    if password.casefold() in _COMMON_PASSWORDS:
+        raise ValueError("Password is too common.")
+    if len(password) < 16:
+        raise ValueError("Password must be at least 16 characters long.")
+    if not any(character.islower() for character in password):
+        raise ValueError("Password must include a lowercase letter.")
+    if not any(character.isupper() for character in password):
+        raise ValueError("Password must include an uppercase letter.")
+    if not any(character.isdigit() for character in password):
+        raise ValueError("Password must include a number.")
+    if not any(not character.isalnum() for character in password):
+        raise ValueError("Password must include a special character.")
     if len(set(password)) < 5:
         raise ValueError("Password is too common.")
 
