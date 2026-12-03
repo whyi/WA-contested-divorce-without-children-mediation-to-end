@@ -7,6 +7,28 @@ from app.main import app
 
 
 class DemoEntryRegressionTests(unittest.TestCase):
+    def test_try_the_demo_always_targets_information_gathering_wizard(self) -> None:
+        response = TestClient(app).get("/")
+        self.assertEqual(response.status_code, 200)
+        page = response.text
+        self.assertIn('demoEntryLink.addEventListener("click"', page)
+        self.assertIn(
+            'document.documentElement.dataset.headerSignedOut === "true"',
+            page,
+        )
+        self.assertIn(
+            'document.getElementById("account-entry").hidden = false;',
+            page,
+        )
+        self.assertIn('window.location.assign("/demo/start?source=demo1");', page)
+        self.assertIn(
+            'const target = `/demo/wizard?source=${demoSource}&demo_case_id=${encodeURIComponent(current.id)}`;',
+            page,
+        )
+        self.assertNotIn(
+            'const target = current.intake_complete === false',
+            page,
+        )
     def test_signed_out_demo_pages_render_get_started_in_initial_html(self) -> None:
         with TestClient(app, follow_redirects=False) as client:
             for path in (

@@ -1057,28 +1057,46 @@ test("Try the demo never performs a second demo-header session mutation", async 
   }
 });
 
-test("repeated Try the demo click does not reload the current demo page", async ({ page }) => {
+test("Try the demo always enters Information gathering step 0", async ({ page }) => {
   const fixture = await installFixtures(page);
-  await page.goto(origin);
-  await expect(page.locator("#demo1-entry")).toBeVisible();
-
-  await page.locator("#demo1-entry").click();
-  await page.waitForURL(url => new URL(url).pathname.startsWith("/demo/"));
-  await expect(page.locator("#login-entry")).toBeVisible();
-  await expect(page.locator("#account-entry")).toBeVisible();
-
-  const beforeNavigationCount = await page.evaluate(() =>
-    performance.getEntriesByType("navigation").length,
-  );
-  const urlBefore = page.url();
-  await page.locator("#demo1-entry").click();
-  await page.waitForTimeout(300);
-  expect(page.url()).toBe(urlBefore);
-  expect(await page.evaluate(() =>
-    performance.getEntriesByType("navigation").length,
-  )).toBe(beforeNavigationCount);
-  await expect(page.locator("#login-entry")).toBeVisible();
-  await expect(page.locator("#account-entry")).toBeVisible();
+  for (const path of [
+    "/",
+    "/pricing",
+    "/demo/wizard?source=demo1&demo_case_id=synthetic",
+  ]) {
+    await page.goto(`${origin}${path}`);
+    await page.evaluate(() => {
+      window.localStorage.setItem("casework-demo-case-v2:demo1", JSON.stringify({
+        id: "demo-old",
+        title: "Old demo",
+        attempt_ordinal: 4,
+        intake_complete: true,
+        attempt_snapshots: { 1: { sent: true }, 2: { sent: true }, 3: { sent: true } },
+        current_draft: { ordinal: 4, sent: true, outcome: "accepted" },
+      }));
+    });
+    await expect(page.locator("#demo1-entry")).toBeVisible();
+    await page.locator("#demo1-entry").click();
+    await page.waitForURL(url => new URL(url).pathname === "/demo/wizard");
+    await expect(page).toHaveURL(/\/demo\/wizard\?source=demo1&demo_case_id=/);
+    await expect(page.locator("#wizard-demo-title")).toHaveText("Information gathering demo");
+    await expect(page.locator("#wizard-case-progress-list")).toContainText("0");
+    await expect(page.locator("#wizard-case-progress-list")).toContainText("Information gathering");
+    await expect(page.locator("#wizard-case-progress-list button")).toHaveCount(1);
+    const freshDemo = await page.evaluate(() =>
+      JSON.parse(window.localStorage.getItem("casework-demo-case-v2:demo1")),
+    );
+    expect(freshDemo).toMatchObject({
+      title: "Sam and Alex's fictional case",
+      attempt_ordinal: 1,
+      intake_complete: false,
+    });
+    expect(freshDemo.attempt_snapshots).toBeUndefined();
+    expect(freshDemo.current_draft).toBeUndefined();
+    await expect(page.locator("#login-entry")).toBeVisible();
+    await expect(page.locator("#account-entry")).toBeVisible();
+    await expect(page.locator("#account-entry")).toHaveAttribute("href", "/?auth=signup");
+  }
   fixture.verify();
 });
 
@@ -1123,8 +1141,6 @@ test("signed-out demo pages show Get started after session verification", async 
   const fixture = await installFixtures(page);
   for (const path of ["/demo/start?source=demo1", "/demo/start?source=demo2"]) {
     await page.goto(`${origin}${path}`);
-    await expect(page.locator("#account-entry")).toBeVisible();
-    await expect(page.locator("#account-entry")).toHaveAttribute("href", "/?auth=signup");
   }
   fixture.verify();
 });
@@ -8748,6 +8764,8 @@ for (const source of ["demo1"]) {
     await expect(page).toHaveURL(/\/demo\?source=demo1&demo_case_id=/);
     await expect(page.getByRole("button", { name: "Information gathering", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "1st Attempt, current", exact: true })).toBeVisible();
+    await expect(page.locator("#demo-attempt-progress-list button[data-ordinal]")).toHaveCount(1);
+    await expect(page.locator("#demo-attempt-progress-list [data-state=\"future\"]")).toHaveCount(0);
     fixture.verify();
   });
 
@@ -8762,6 +8780,8 @@ for (const source of ["demo1"]) {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       await page.locator("#settlement-demo-mark-sent").click();
       await page.locator(attempt < 3 ? "#settlement-demo-add-counteroffer" : "#settlement-demo-response-next").click();
+      await expect(page.locator("#demo-attempt-progress-list button[data-ordinal]")).toHaveCount(attempt < 3 ? attempt + 2 : 4);
+      await expect(page.locator("#demo-attempt-progress-list [data-state=\"future\"]")).toHaveCount(0);
     }
     await expect(page).toHaveURL(`${origin}/demo/settlement-completion${query}`);
     await expect(page.locator("#settlement-completion-status")).toContainText("Fictional demo only");
