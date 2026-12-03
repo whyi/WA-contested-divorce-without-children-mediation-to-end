@@ -99,6 +99,34 @@ test("guided demo starts with information gathering", async ({ page }) => {
   fixture.verify();
 });
 
+test("demo response Next transitions reset the viewport to the top", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.setViewportSize({ width: 390, height: 900 });
+
+  await page.goto(`${origin}/demo/start?source=demo1`);
+  await page.locator("#wizard-finish").click();
+  await page.locator("#settlement-demo-mark-sent").click();
+  await page.locator("#settlement-demo-response-files").evaluate(element => element.scrollIntoView({ block:"end" }));
+  await page.locator('#settlement-demo-response-files input[value="counteroffer"]').check();
+  await page.locator("#settlement-demo-add-counteroffer").click();
+  await expect(page).toHaveURL(/\/demo\?source=demo1&demo_case_id=/);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+
+  await page.locator("#settlement-demo-mark-sent").click();
+  await page.locator("#settlement-demo-response-files").evaluate(element => element.scrollIntoView({ block:"end" }));
+  await page.locator('#settlement-demo-response-files input[value="rejected"]').check();
+  await page.locator("#settlement-demo-next-attempt").click();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+
+  await page.locator("#settlement-demo-mark-sent").click();
+  await page.locator("#settlement-demo-response-files").evaluate(element => element.scrollIntoView({ block:"end" }));
+  await page.locator('#settlement-demo-response-files input[value="accepted"]').check();
+  await page.locator("#settlement-demo-response-next").click();
+  await expect(page).toHaveURL(/\/demo\/settlement-completion\?source=demo1&demo_case_id=/);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  fixture.verify();
+});
+
 const missingWizardAttempt = {
   status: "needs_information",
   attempt_exists: false,
