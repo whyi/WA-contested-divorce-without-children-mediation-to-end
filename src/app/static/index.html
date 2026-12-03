@@ -1348,6 +1348,8 @@
       .demo-attempt-progress button { display:grid; justify-items:center; gap:6px; min-width:74px; padding:0; border:0; background:transparent; color:var(--text-primary); font:inherit; cursor:pointer; }
       .demo-attempt-progress button:disabled { cursor:default; opacity:1; }
       .demo-attempt-circle { display:grid; width:38px; height:38px; place-items:center; border:2px solid var(--border-color); border-radius:50%; background:var(--surface-background); }
+      .demo-attempt-progress button:not(:disabled):hover { background:transparent; border:0; color:var(--text-primary); }
+      .demo-attempt-progress button:not(:disabled):hover .demo-attempt-circle { border-color:var(--green); background:var(--green); color:var(--surface-background); }
       .demo-attempt-progress [data-state="past"] .demo-attempt-circle { background:var(--muted); color:var(--surface-background); }
       .demo-attempt-progress [data-state="current"] .demo-attempt-circle { background:var(--green); border-color:var(--green); color:var(--surface-background); }
       .demo-attempt-progress [aria-current="step"] .demo-attempt-circle { outline:3px solid var(--text-primary); outline-offset:3px; }

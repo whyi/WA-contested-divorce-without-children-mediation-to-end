@@ -10,6 +10,7 @@ Additive product and interface specification.
 - The hover treatment must use the existing green visual language.
 - The existing dedicated primary, danger, navigation, and brand hover treatments must remain intact.
 - Disabled controls must not gain an enabled hover treatment.
+- On attempt navigation, only the circular step marker changes on hover; the surrounding button area must remain transparent.
 - The hover change must include at least one visible property, such as background color, text color, or border color.
 - The behavior must apply in both light and dark themes and at desktop and mobile widths.
 - Reduced-motion preferences must not remove the hover color change.

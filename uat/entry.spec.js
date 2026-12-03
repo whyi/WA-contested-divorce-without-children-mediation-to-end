@@ -436,6 +436,33 @@ test("top navigation controls change color on hover without changing the pointer
   fixture.verify();
 });
 
+test("attempt navigation highlights only the circle on hover", async ({ page }) => {
+  const fixture = await installFixtures(page);
+  await page.goto(`${origin}/demo/start?source=demo1`);
+  await page.locator("#wizard-finish").click();
+
+  const attemptButton = page.locator("#demo-attempt-progress-list button").first();
+  const circle = attemptButton.locator(".demo-attempt-circle");
+  await expect(attemptButton).toBeEnabled();
+  await expect(attemptButton).toBeVisible();
+
+  const before = await circle.evaluate(element => {
+    const style = getComputedStyle(element);
+    return { background: style.backgroundColor, border: style.borderColor };
+  });
+  await attemptButton.hover();
+  await page.waitForTimeout(220);
+  const after = await circle.evaluate(element => {
+    const style = getComputedStyle(element);
+    return { background: style.backgroundColor, border: style.borderColor };
+  });
+
+  await expect(attemptButton).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  expect(after.background).not.toBe(before.background);
+  expect(after.border).not.toBe(before.border);
+  fixture.verify();
+});
+
 test("public landing contains only supported sections and working local links", async ({ page }) => {
   const fixture = await installFixtures(page);
   await page.goto(origin);
