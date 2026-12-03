@@ -14258,7 +14258,7 @@
           setSettlementDemoAttemptFrozen(false);
           renderDemoSettlementScenarios();
           renderDemoAttemptProgress();
-          settlementDemoMarkSent.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          window.scrollTo({ top:0, left:0, behavior:"instant" });
         }
 
         async function downloadDemoSettlementDocument(format) {
@@ -14831,6 +14831,7 @@
           if (!settlementDemoResponseOutcome
             || ["counteroffer", "rejected"].includes(settlementDemoResponseOutcome)) return;
           if (settlementDemoResponseOutcome === "accepted") {
+            window.scrollTo({ top:0, left:0, behavior:"instant" });
             window.location.assign(
               `/demo/settlement-completion?source=${demoSource}&demo_case_id=${encodeURIComponent(demoCurrentCaseId)}`,
             );
@@ -14850,6 +14851,7 @@
             "Stop this fictional workflow? No real case will be closed and no data will be saved.",
             { title: "Stop this demo workflow?", confirmLabel: "Stop workflow" },
           )) return;
+          window.scrollTo({ top:0, left:0, behavior:"instant" });
           window.location.assign(
             `/demo/rejection-completion?source=${demoSource}&demo_case_id=${encodeURIComponent(demoCurrentCaseId)}`,
           );
