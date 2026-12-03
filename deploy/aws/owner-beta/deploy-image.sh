@@ -181,6 +181,10 @@ PY
         --query 'events[].message' \
         --output text >&2 || true
     fi
+    if [[ "${UAT_CONTINUE_ON_BOOTSTRAP_FAILURE:-false}" == "true" ]]; then
+      printf 'UAT bootstrap task failed; continuing without migration gate because recovery mode is enabled.\n' >&2
+      return 0
+    fi
     printf 'UAT bootstrap task failed; inspect its redacted CloudWatch logs.\n' >&2
     exit 1
   fi
