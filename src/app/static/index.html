@@ -2934,6 +2934,13 @@
                     <label><input type="radio" name="settlement-response-outcome" value="rejected"> Offer rejected</label>
                     <label><input type="radio" name="settlement-response-outcome" value="accepted"> Offer accepted</label>
                   </fieldset>
+                  <section id="settlement-counteroffer-choice" hidden aria-labelledby="settlement-counteroffer-choice-title">
+                    <h4 id="settlement-counteroffer-choice-title">What would you like to do about the counter offer?</h4>
+                    <div class="materials-actions">
+                      <button class="materials-import" id="settlement-counteroffer-accept" type="button">I'll accept the counter offer</button>
+                      <button class="materials-import" id="settlement-counteroffer-details" type="button">Enter counteroffer details</button>
+                    </div>
+                  </section>
                   <div class="settlement-response-counteroffer" id="settlement-response-counteroffer" hidden>
                     <section id="settlement-counteroffer-values" aria-labelledby="settlement-counteroffer-values-title">
                       <h4 id="settlement-counteroffer-values-title">Counteroffer values (optional)</h4>
@@ -3158,6 +3165,11 @@
                         <label><input type="radio" name="settlement-demo-response-outcome" value="rejected"> Offer rejected</label>
                         <label><input type="radio" name="settlement-demo-response-outcome" value="accepted"> Offer accepted</label>
                       </fieldset>
+                      <section id="settlement-demo-counteroffer-choice" hidden aria-labelledby="settlement-demo-counteroffer-choice-title">
+                        <h5 id="settlement-demo-counteroffer-choice-title">What would you like to do about the counter offer?</h5>
+                        <button class="materials-import" id="settlement-demo-counteroffer-accept" type="button">I'll accept the counter offer</button>
+                        <button class="materials-import" id="settlement-demo-counteroffer-details" type="button">Enter counteroffer details</button>
+                      </section>
                       <p id="settlement-demo-counteroffer-limit" hidden></p>
                       <p id="settlement-demo-response-status" role="status" aria-live="polite">Select a response to preview the next step.</p>
                       <button class="materials-import" id="settlement-demo-response-next" type="button" disabled>Next</button>
@@ -3763,6 +3775,8 @@
         let settlementDisclosureAvailable = false;
         let settlementRunId = null;
         let settlementOfferResponseState = null;
+        let settlementCounterofferDetailsRevealed = false;
+        let settlementCounterofferAccepted = false;
         const settlementComparisonVisibility = {};
         let settlementOfferResponseHistoryItems = [];
         let settlementDocumentCreditsRemaining = null;
@@ -4942,10 +4956,17 @@
           caseAssetLayout.querySelector(".asset-table-actions").remove();
           caseAssetElement("settlement-demo-counteroffer-panel").innerHTML = `
             <h4 id="settlement-demo-counteroffer-title-case">Offer from the other party</h4>
-            <p id="case-counteroffer-basis-help-case"></p>
-            <div id="case-counteroffer-rows-case"></div>
-            <p id="case-counteroffer-edit-status-case" role="status" aria-live="polite"></p>
-            <button class="materials-import" id="settlement-demo-add-counteroffer-case" type="button" hidden>Next</button>`;
+            <section id="settlement-counteroffer-choice-case" hidden aria-labelledby="settlement-counteroffer-choice-title-case">
+              <h5 id="settlement-counteroffer-choice-title-case">What would you like to do about the counter offer?</h5>
+              <button class="materials-import" id="settlement-counteroffer-accept-case" type="button">I'll accept the counter offer</button>
+              <button class="materials-import" id="settlement-counteroffer-details-case" type="button">Enter counteroffer details</button>
+            </section>
+            <button class="materials-import" id="settlement-demo-add-counteroffer-case" type="button" hidden>Next</button>
+            <div id="settlement-counteroffer-details-case" hidden>
+              <p id="case-counteroffer-basis-help-case"></p>
+              <div id="case-counteroffer-rows-case"></div>
+              <p id="case-counteroffer-edit-status-case" role="status" aria-live="polite"></p>
+            </div>`;
           caseAssetElement("settlement-scenarios-preview-title").after(caseAssetElement("settlement-scenario-status"));
           const actionsHeader = document.createElement("th");
           actionsHeader.scope = "col";
@@ -6245,6 +6266,7 @@
         let caseMediationBusy = false;
         let caseCounterofferEditing = null;
         let caseCounterofferDraft = null;
+        let caseCounterofferDetailsRevealed = false;
 
         async function showCaseAttemptLimitReached(limit) {
           if (limit === 10) {
@@ -6340,11 +6362,28 @@
               }
               caseCounterofferEditing = null;
               caseCounterofferDraft = null;
+              caseCounterofferDetailsRevealed = false;
               await saveCaseMediation(
                 caseReopenedResponseEditable() ? "response_outcome" : "response", { outcome:radio.value },
               );
             });
           }
+          caseAssetElement("settlement-counteroffer-details").addEventListener("click", () => {
+            caseCounterofferDetailsRevealed = true;
+            caseAssetElement("settlement-counteroffer-choice").hidden = true;
+            caseAssetElement("settlement-counteroffer-details").hidden = false;
+            renderCaseCounteroffer(true);
+          });
+          caseAssetElement("settlement-counteroffer-accept").addEventListener("click", async () => {
+            if (!caseMediationState || caseMediationBusy) return;
+            if (!(await saveCaseMediation(
+              caseReopenedResponseEditable() ? "response_outcome" : "response",
+              { outcome:"accepted" },
+            ))) return;
+            window.location.assign(
+              `/settlement-completion?case_id=${encodeURIComponent(preparationCaseId)}&asset_attempt=${caseWorkspaceViewingOrdinal}&counteroffer=1`,
+            );
+          });
           const continueAttempt = async () => {
             const reopenedContinue = caseReopenedCanContinue();
             if (!caseMediationState || caseMediationBusy || caseWorkspaceViewingOrdinal !== caseWorkspaceCurrentOrdinal
@@ -6543,7 +6582,13 @@
           const counteroffer = state.outcome === "counteroffer";
           const counterofferEditable = !inactive || (reopenedResponse && counteroffer);
           caseAssetElement("settlement-demo-counteroffer-panel").hidden = !counteroffer;
-          if (counteroffer) renderCaseCounteroffer(counterofferEditable && !caseMediationBusy);
+          caseAssetElement("settlement-counteroffer-choice").hidden =
+            !counteroffer || caseCounterofferDetailsRevealed;
+          caseAssetElement("settlement-counteroffer-details").hidden =
+            !counteroffer || !caseCounterofferDetailsRevealed;
+          if (counteroffer && caseCounterofferDetailsRevealed) {
+            renderCaseCounteroffer(counterofferEditable && !caseMediationBusy);
+          }
           updateCaseCounterofferNext();
           const remaining = state.attempt_limit == null ? null : Math.max(0, state.attempt_limit - state.attempt_ordinal);
           const limit = remaining == null
@@ -10938,7 +10983,9 @@
             input.checked = input.value === settlementDemoResponseOutcome;
             input.disabled = past;
           });
-          document.getElementById("settlement-demo-counteroffer-panel").hidden = settlementDemoResponseOutcome !== "counteroffer";
+          document.getElementById("settlement-demo-counteroffer-panel").hidden = true;
+          document.getElementById("settlement-demo-counteroffer-choice").hidden =
+            past || settlementDemoResponseOutcome !== "counteroffer";
           renderSettlementDemoCounteroffer(!past);
           settlementDemoAddCounteroffer.hidden = past || settlementDemoResponseOutcome !== "counteroffer"
             || settlementDemoAttemptOrdinal >= demoAttemptLimit;
@@ -11386,8 +11433,11 @@
           settlementResponseConfirmSent.textContent = current?.sent_confirmed
             ? "Sent confirmed — this attempt is frozen"
             : "I reviewed and sent these final documents";
+          const counterofferSelected = selectedOutcome === "counteroffer" || savedOutcome === "counteroffer";
+          document.getElementById("settlement-counteroffer-choice").hidden =
+            !counterofferSelected || settlementCounterofferDetailsRevealed;
           settlementResponseCounteroffer.hidden =
-            selectedOutcome !== "counteroffer" && savedOutcome !== "counteroffer";
+            !counterofferSelected || !settlementCounterofferDetailsRevealed;
           settlementResponseContinue.disabled = settlementResponseUploading
             || !current?.sent_documents_complete
             || !current?.sent_confirmed
@@ -12275,13 +12325,13 @@
         }
 
         async function saveSettlementResponseOutcome(outcome) {
-          if (!settlementSelectedScenario || !settlementOfferResponseState?.sent_confirmed) return;
+          if (!settlementSelectedScenario || !settlementOfferResponseState?.sent_confirmed) return false;
           if (!(await saveSettlementAttemptState())) {
             settlementResponseWorkflow.querySelectorAll('input[name="settlement-response-outcome"]').forEach((input) => {
               input.checked = input.value === (settlementOfferResponseState?.outcome || "");
             });
             updateSettlementResponseControls();
-            return;
+            return false;
           }
           const caseId = settlementCaseId;
           const selectionId = settlementSelectedScenario.selection_id;
@@ -12310,6 +12360,7 @@
                 : "Response outcome saved.";
             updateSettlementResponseControls();
             void loadSettlementOfferResponseHistory(caseId);
+            return true;
           } catch (error) {
             if (
               settlementCaseId !== caseId
@@ -12319,6 +12370,7 @@
               ? error.message
               : "The response outcome could not be saved.";
             updateSettlementResponseControls();
+            return false;
           }
         }
 
@@ -12334,7 +12386,7 @@
           const current = settlementOfferResponseState;
           const panel = document.getElementById("settlement-counteroffer-values");
           const active = current?.outcome === "counteroffer" && !current?.has_next_attempt;
-          panel.hidden = current?.outcome !== "counteroffer";
+          panel.hidden = current?.outcome !== "counteroffer" || !settlementCounterofferDetailsRevealed;
           const rows = document.getElementById("settlement-counteroffer-rows");
           const saved = new Map((current?.counteroffer?.values || []).map((v) => [v.asset_id, v.amount_cents]));
           if (rows.dataset.rendered !== `${current?.selection_id}:${current?.counteroffer?.recorded_at || ""}`) {
@@ -12446,7 +12498,7 @@
             ) return;
             if (result.next_step === "final_checklist") {
               window.location.assign(
-                `/settlement-completion?case_id=${encodeURIComponent(caseId)}&selection_id=${encodeURIComponent(selectionId)}`,
+                `/settlement-completion?case_id=${encodeURIComponent(caseId)}&selection_id=${encodeURIComponent(selectionId)}${settlementCounterofferAccepted ? "&counteroffer=1" : ""}`,
               );
               return;
             }
@@ -12630,6 +12682,11 @@
           if (!demoSettlementCompletionMode && !await verifyWorkingPageSession()) return;
           document.body.dataset.settlementCompletionPage = "true";
           settlementCompletionPage.hidden = false;
+          const completionQuery = new URLSearchParams(window.location.search);
+          if (completionQuery.get("counteroffer") === "1") {
+            settlementCompletionPage.querySelector(".eyebrow").textContent = "Offer accepted";
+            settlementCompletionPage.querySelector("h1").textContent = "Accepted the counter offer";
+          }
           if (!demoSettlementCompletionMode) settlementCompletionBackToCases.hidden = true;
           if (demoSettlementCompletionMode) {
             document.body.dataset.demoPage = "settlement-completion";
@@ -15011,8 +15068,25 @@
         settlementResponseWorkflow.querySelectorAll('input[name="settlement-response-outcome"]').forEach((input) => {
           input.addEventListener("change", () => {
             settlementResponsePlaceholder.hidden = true;
+            settlementCounterofferDetailsRevealed = false;
+            settlementCounterofferAccepted = false;
             void saveSettlementResponseOutcome(input.value);
           });
+        });
+        document.getElementById("settlement-counteroffer-details").addEventListener("click", () => {
+          settlementCounterofferDetailsRevealed = true;
+          document.getElementById("settlement-counteroffer-choice").hidden = true;
+          settlementResponseCounteroffer.hidden = false;
+          renderSettlementCounterofferPanel();
+        });
+        document.getElementById("settlement-counteroffer-accept").addEventListener("click", async () => {
+          if (!settlementSelectedScenario || settlementOfferResponseState?.attempts_locked) return;
+          settlementCounterofferAccepted = true;
+          if (!(await saveSettlementResponseOutcome("accepted"))) {
+            settlementCounterofferAccepted = false;
+            return;
+          }
+          void continueSettlementOfferResponse();
         });
         settlementResponseContinue.addEventListener("click", () => {
           void continueSettlementOfferResponse();
@@ -15391,7 +15465,8 @@
             settlementDemoCounterofferEditing = null;
             settlementDemoCounterofferDraft = null;
             settlementDemoResponseOutcome = input.value;
-            document.getElementById("settlement-demo-counteroffer-panel").hidden =
+            document.getElementById("settlement-demo-counteroffer-panel").hidden = true;
+            document.getElementById("settlement-demo-counteroffer-choice").hidden =
               settlementDemoResponseOutcome !== "counteroffer";
             if (settlementDemoResponseOutcome === "counteroffer") {
               renderSettlementDemoCounteroffer(true);
@@ -15437,6 +15512,20 @@
           settlementDemoCounterofferEditing = null;
           settlementDemoCounterofferDraft = null;
           continueSettlementDemoAttempt();
+        });
+        document.getElementById("settlement-demo-counteroffer-details").addEventListener("click", () => {
+          document.getElementById("settlement-demo-counteroffer-choice").hidden = true;
+          document.getElementById("settlement-demo-counteroffer-panel").hidden = false;
+          renderSettlementDemoCounteroffer(true);
+        });
+        document.getElementById("settlement-demo-counteroffer-accept").addEventListener("click", () => {
+          if (!settlementDemoResponseOutcome || settlementDemoResponseOutcome !== "counteroffer") return;
+          settlementDemoResponseOutcome = "accepted";
+          saveDemoResponseDraft();
+          window.scrollTo({ top:0, left:0, behavior:"instant" });
+          window.location.assign(
+            `/demo/settlement-completion?source=${demoSource}&demo_case_id=${encodeURIComponent(demoCurrentCaseId)}&counteroffer=1`,
+          );
         });
         settlementDemoResponseNext.addEventListener("click", () => {
           if (!settlementDemoResponseOutcome

@@ -63,6 +63,9 @@ test("demo counteroffer received matches itemized production editing", async ({ 
     await page.locator("#wizard-finish").click();
     await page.locator("#settlement-demo-mark-sent").click();
     await page.locator('#settlement-demo-response-files input[value="counteroffer"]').check();
+    await expect(page.locator("#settlement-demo-counteroffer-choice")).toBeVisible();
+    await expect(page.locator("#settlement-demo-counteroffer-panel")).toBeHidden();
+    await page.locator("#settlement-demo-counteroffer-details").click();
     const panel = page.locator("#settlement-demo-counteroffer-panel");
     await expect(panel).toBeVisible();
     if (pageErrors.length) throw new Error(pageErrors.join("\n"));
@@ -82,7 +85,10 @@ test("demo counteroffer received matches itemized production editing", async ({ 
     await expect(home.getByText("Respondent", { exact:true })).toBeVisible();
     await expect(home.getByText("Individually titled", { exact:true })).toBeVisible();
     await page.reload();
-    await expect(page.locator("#settlement-demo-counteroffer-panel")).toBeVisible();
+    await expect(page.locator("#settlement-demo-counteroffer-choice")).toBeVisible();
+    await page.locator("#settlement-demo-counteroffer-accept").click();
+    await expect(page).toHaveURL(/\/demo\/settlement-completion\?.*counteroffer=1/);
+    await expect(page.locator("#settlement-completion-title")).toHaveText("Accepted the counter offer");
     fixture.verify();
   }
 });
@@ -6207,6 +6213,8 @@ for (const width of [1280, 390, 320]) {
     const panel = page.locator("#settlement-demo-counteroffer-panel-case");
     const next = panel.getByRole("button", { name:"Next", exact:true });
     await expect(next).toBeEnabled();
+    await expect(panel.getByRole("heading", { name:"What would you like to do about the counter offer?" })).toBeVisible();
+    await panel.getByRole("button", { name:"Enter counteroffer details", exact:true }).click();
     await expect(panel.locator("textarea, input[type=file]")).toHaveCount(0);
     const savings = panel.getByRole("region", { name:"Manual savings counter offer" });
     const loan = panel.getByRole("region", { name:"Manual loan counter offer" });
